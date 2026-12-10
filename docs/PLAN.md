@@ -8,6 +8,27 @@ Living version with comments: [Claude Doc](https://claude.ai/artifact/BuD89LFB44
 - **Players:** single-player against 1 to 3 AI rivals (hotseat is a later option).
 - **Map:** square grid, about 60 x 30 tiles.
 - **Scope:** the MVP below, unchanged.
+- **Use case:** a game to leave open in a tmux tab and dip into for a minute or two while waiting on an LLM reply, a CI run, or between tasks.
+- **Install and run in user space only:** no root, sudo or other privileged access, ever.
+
+## Design constraints
+
+**Background tmux play**
+
+- Instant resume: the game autosaves after every action and on quit, and `4xtty` with no arguments continues the last game.
+- No time pressure: nothing happens between your inputs; no timers or real-time events.
+- Short sittings: one turn should take seconds; a "what changed since last turn" summary greets you when you come back.
+- Works in small panes: playable at 80 x 24, redraws cleanly on resize (tmux pane splits, zoom).
+- tmux-friendly input: every action has a plain letter key; never rely on bare `Esc` (tmux `escape-time` delays it) or on mouse, Alt or function keys.
+- Cheap when idle: blocks on input with no busy loop, so a background tab costs no CPU.
+- Works with `TERM=tmux-256color` / `screen-256color`; 16-colour fallback and an ASCII-only glyph set.
+
+**User space only**
+
+- Install with `cargo install --git https://github.com/rishabhbajpailab/4XTTY` (to `~/.cargo/bin`) or by dropping a release binary into `~/.local/bin`.
+- Saves, config and logs under XDG user dirs (`$XDG_DATA_HOME/4xtty`, default `~/.local/share/4xtty`; `$XDG_CONFIG_HOME/4xtty`), via the `directories` crate so macOS uses `~/Library/Application Support`.
+- No system packages, daemons, network access, open ports or writes outside those dirs.
+- Static release binaries (Linux musl, macOS, Windows) so no shared-library install is needed.
 
 ## Tech stack
 
@@ -19,7 +40,7 @@ Rust gives a fast single static binary that runs in any modern terminal on macOS
 | Go + bubbletea | Simple language; one binary; Elm-style loop | Scrolling tile map needs more hand work |
 | Python + textual | Fastest prototype | Slow AI turns; hard to package |
 
-Supporting crates: `rand` + `rand_chacha` (seeded maps), `noise` (terrain), `serde` + `ron` (saves and balance data), `pathfinding` (A*), `clap` (CLI flags such as `--seed`). CI runs fmt, clippy and tests.
+Supporting crates: `rand` + `rand_chacha` (seeded maps), `noise` (terrain), `serde` + `ron` (saves and balance data), `directories` (per-user save paths), `pathfinding` (A*), `clap` (CLI flags such as `--seed`). CI runs fmt, clippy and tests.
 
 ## Architecture
 
@@ -65,7 +86,7 @@ Colour marks the owner. Fog of war hides unexplored tiles and dims seen-but-not-
 - **Exploit:** food (growth), production (build queue), gold (upkeep, rush-buy). Science comes from city size.
 - **Exterminate:** strength + 10 HP; damage = 3 x attacker / defender strength ±1, +50% defence on hills, forest or city. One military unit per tile.
 
-Content: 7 units (Settler, Worker, Scout, Warrior, Archer; Swordsman and Horseman from tech), 5 buildings (Granary, Workshop, Market, Walls, Library), a 10-step linear tech track, 1 to 3 priority-list AI rivals. Win by conquest or score at turn 150; lose with no cities. Save/load any time plus autosave every 10 turns.
+Content: 7 units (Settler, Worker, Scout, Warrior, Archer; Swordsman and Horseman from tech), 5 buildings (Granary, Workshop, Market, Walls, Library), a 10-step linear tech track, 1 to 3 priority-list AI rivals. Win by conquest or score at turn 150; lose with no cities. Autosave after every action and on quit; launching resumes the last game.
 
 ## Phases
 
@@ -76,7 +97,7 @@ Each phase ends with something runnable.
 2. **Units, cities, turn loop:** movement + A*, fog of war, founding cities, yields, growth, production, end turn, log. Gate: solo sandbox.
 3. **Economy, tech, combat:** gold/upkeep, buildings, tech, combat, capture, borders. Gate: all four X's vs a passive opponent.
 4. **AI rivals:** priority-list AI, win/lose, score screen. Gate: full game can be won or lost.
-5. **Save, polish, release:** save/load, help and keybinding overlay, balance, colour/no-colour, release binaries. Gate: v0.1 others can play.
+5. **Save, polish, release:** save/load (autosave every action, resume on launch), "since last turn" summary, help and keybinding overlay, balance, colour/no-colour, release binaries. Gate: v0.1 others can play.
 
 ## Later, and risks
 
@@ -87,5 +108,5 @@ Later: hex grid, diplomacy, naval units, branching tech, wonders, culture victor
 | Scope creep toward real Civ | New mechanics must justify their cost against the MVP list |
 | Terminal differences | ASCII fallback glyphs and `--no-color`; test on Windows Terminal and macOS Terminal |
 | AI too weak or slow | Priority-list AI tuned by playtests; seeded games make bad turns reproducible |
-| Save files breaking | Version field in every save; refuse old saves cleanly |
+| Save files breaking | Version field in every save; refuse old saves cleanly; write to a temp file and rename so a killed tmux pane never corrupts a save |
 | Balance | All numbers in one RON data file |

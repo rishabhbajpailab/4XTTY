@@ -6,13 +6,16 @@ Status: Phase 0 (skeleton). See [docs/PLAN.md](docs/PLAN.md) for the stack, arch
 
 ## Run
 
-Requires [Rust](https://rustup.rs) (stable).
+Designed to live in a tmux tab you check between other tasks. Installs and runs entirely in user space: no root or sudo needed.
+
+Requires [Rust](https://rustup.rs) (stable, installed per-user by rustup).
 
 ```sh
-cargo run --release
+cargo install --git https://github.com/rishabhbajpailab/4XTTY   # installs to ~/.cargo/bin
+4xtty
 ```
 
-Press `q` or `Esc` to quit.
+Or from a clone: `cargo run --release`. Press `q` to quit.
 
 ## Develop
 

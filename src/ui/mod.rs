@@ -21,7 +21,7 @@ pub fn draw(frame: &mut Frame, _app: &App) {
     let help = Paragraph::new(vec![
         Line::from("Turn 1"),
         Line::from(""),
-        Line::from("q / Esc  quit".dim()),
+        Line::from("q  quit".dim()),
     ])
     .block(Block::bordered().title(" Info "));
     frame.render_widget(help, side_area);

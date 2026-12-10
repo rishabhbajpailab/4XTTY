@@ -28,7 +28,7 @@ impl App {
         if key.kind != KeyEventKind::Press {
             return;
         }
-        if let KeyCode::Char('q') | KeyCode::Esc = key.code {
+        if key.code == KeyCode::Char('q') {
             self.should_quit = true;
         }
     }
