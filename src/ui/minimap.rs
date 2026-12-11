@@ -6,7 +6,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::Widget;
 
 use crate::app::App;
-use crate::core::map::Terrain;
+use crate::core::map::{Pos, Terrain};
 
 pub struct Minimap<'a> {
     app: &'a App,
@@ -21,7 +21,7 @@ impl<'a> Minimap<'a> {
 impl Widget for Minimap<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let app = self.app;
-        let map = &app.map;
+        let map = &app.game.map;
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -35,11 +35,17 @@ impl Widget for Minimap<'_> {
                 let mut total = 0;
                 for y in y0..(y0 + sy).min(map.height) {
                     for x in x0..(x0 + sx).min(map.width) {
+                        if !app.game.is_explored(Pos::new(x, y)) {
+                            continue;
+                        }
                         total += 1;
                         if map.get(x, y).is_some_and(|t| t.terrain != Terrain::Water) {
                             land += 1;
                         }
                     }
+                }
+                if total == 0 {
+                    continue;
                 }
                 let terrain = if land * 2 > total {
                     Terrain::Grassland

@@ -104,6 +104,31 @@ impl Tile {
     }
 }
 
+/// A tile coordinate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
+pub struct Pos {
+    pub x: u16,
+    pub y: u16,
+}
+
+impl Pos {
+    pub const fn new(x: u16, y: u16) -> Self {
+        Self { x, y }
+    }
+
+    /// Chebyshev distance: diagonal steps count as one.
+    pub fn dist(self, other: Pos) -> u16 {
+        self.x.abs_diff(other.x).max(self.y.abs_diff(other.y))
+    }
+
+    /// Offset by (dx, dy), or `None` if that leaves the non-negative range.
+    pub fn offset(self, dx: i32, dy: i32) -> Option<Pos> {
+        let x = u16::try_from(self.x as i32 + dx).ok()?;
+        let y = u16::try_from(self.y as i32 + dy).ok()?;
+        Some(Pos { x, y })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Map {
     pub width: u16,
@@ -126,6 +151,37 @@ impl Map {
     pub fn get(&self, x: u16, y: u16) -> Option<&Tile> {
         (x < self.width && y < self.height)
             .then(|| &self.tiles[y as usize * self.width as usize + x as usize])
+    }
+
+    pub fn at(&self, p: Pos) -> Option<&Tile> {
+        self.get(p.x, p.y)
+    }
+
+    pub fn contains(&self, p: Pos) -> bool {
+        p.x < self.width && p.y < self.height
+    }
+
+    /// Flat index of an in-bounds position.
+    pub fn index(&self, p: Pos) -> usize {
+        p.y as usize * self.width as usize + p.x as usize
+    }
+
+    pub fn len(&self) -> usize {
+        self.tiles.len()
+    }
+
+    /// All in-bounds positions within `radius` of `center` (including it).
+    pub fn around(&self, center: Pos, radius: u16) -> impl Iterator<Item = Pos> + '_ {
+        let r = radius as i32;
+        (-r..=r)
+            .flat_map(move |dy| (-r..=r).map(move |dx| (dx, dy)))
+            .filter_map(move |(dx, dy)| center.offset(dx, dy))
+            .filter(|&p| self.contains(p))
+    }
+
+    /// Every position on the map, row by row.
+    pub fn positions(&self) -> impl Iterator<Item = Pos> + '_ {
+        (0..self.height).flat_map(move |y| (0..self.width).map(move |x| Pos::new(x, y)))
     }
 
     #[cfg(test)]
@@ -152,6 +208,26 @@ mod tests {
                 gold: 0
             }
         );
+    }
+
+    #[test]
+    fn pos_helpers() {
+        assert_eq!(Pos::new(1, 1).dist(Pos::new(4, 2)), 3);
+        assert_eq!(Pos::new(0, 0).offset(-1, 0), None);
+        let map = Map::new(
+            3,
+            3,
+            0,
+            vec![
+                Tile {
+                    terrain: Terrain::Water,
+                    resource: None
+                };
+                9
+            ],
+        );
+        assert_eq!(map.around(Pos::new(0, 0), 1).count(), 4);
+        assert_eq!(map.around(Pos::new(1, 1), 1).count(), 9);
     }
 
     #[test]
