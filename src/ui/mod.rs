@@ -11,7 +11,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
 use crate::app::{App, Mode};
-use crate::core::game::HUMAN;
+use crate::core::game::{HUMAN, MAX_TURNS, Outcome};
 use crate::core::tech::TECHS;
 use crate::core::unit::UnitKind;
 use map_view::MapView;
@@ -45,7 +45,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     };
     let title = Line::from(vec![
         " 4XTTY ".bold(),
-        format!("T{} ", game.turn).into(),
+        format!("T{}/{} ", game.turn, MAX_TURNS).into(),
         format!("${}({:+}) ", me.gold, game.gold_per_turn(HUMAN)).yellow(),
         research.light_blue(),
         mode.black().on_yellow(),
@@ -63,6 +63,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     if app.show_tech {
         draw_tech(frame, app);
+    }
+    if app.show_scores || app.game.outcome.is_some() {
+        draw_scores(frame, app);
     }
 }
 
@@ -244,6 +247,7 @@ const HELP: &[(&str, &str)] = &[
     ("p", "change city build"),
     ("B", "buy city build with gold"),
     ("t", "tech track"),
+    ("v", "scores and victory"),
     ("e", "end turn"),
     ("N", "new game"),
     ("q", "quit"),
@@ -293,6 +297,67 @@ fn draw_tech(frame: &mut Frame, app: &App) {
     );
 }
 
+fn draw_scores(frame: &mut Frame, app: &App) {
+    let game = &app.game;
+    let mut lines = Vec::new();
+    match &game.outcome {
+        Some(Outcome::Won(why)) => {
+            lines.push(Line::from("VICTORY".green().bold()));
+            lines.push(Line::from(why.as_str()));
+        }
+        Some(Outcome::Lost(why)) => {
+            lines.push(Line::from("DEFEAT".light_red().bold()));
+            lines.push(Line::from(why.as_str()));
+        }
+        None => lines.push(Line::from(format!(
+            "Turn {} of {}. Conquer every rival capital, or",
+            game.turn, MAX_TURNS
+        ))),
+    }
+    if game.outcome.is_none() {
+        lines.push(Line::from("have the top score when time runs out."));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(
+        format!(
+            "{:<12}{:>7}{:>6}{:>6}{:>7}",
+            "", "cities", "pop", "tech", "score"
+        )
+        .dim(),
+    ));
+    let mut scores = game.scores();
+    scores.sort_by_key(|s| std::cmp::Reverse(s.total));
+    for s in scores {
+        let p = &game.players[s.owner as usize];
+        let known = s.owner == HUMAN || p.met || game.outcome.is_some();
+        let name = if known { p.name } else { "(unmet)" };
+        let row = format!(
+            "{name:<12}{:>7}{:>6}{:>6}{:>7}",
+            s.cities, s.population, s.techs, s.total
+        );
+        let style = if s.owner == HUMAN {
+            Style::new().fg(Color::Cyan).bold()
+        } else if p.eliminated {
+            Style::new().dim().crossed_out()
+        } else {
+            Style::new()
+        };
+        lines.push(Line::from(Span::styled(row, style)));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(if game.outcome.is_some() {
+        "N new game   q quit".yellow()
+    } else {
+        "any key to close".dim()
+    }));
+    let area = centered(frame, 44, lines.len() as u16 + 2);
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::bordered().title(" Scores ")),
+        area,
+    );
+}
+
 fn draw_help(frame: &mut Frame) {
     let area = centered(frame, 46, HELP.len() as u16 + 3);
     let mut lines: Vec<Line> = HELP
@@ -327,10 +392,10 @@ mod tests {
 
     #[test]
     fn draws_map_panel_and_log_at_80x24() {
-        let mut app = App::new(42, false);
+        let mut app = App::new(42, false, 2);
         let text = render(&mut app, 80, 24);
         assert!(text.contains("4XTTY"));
-        assert!(text.contains("T1 "));
+        assert!(text.contains("T1/150"));
         assert!(text.contains("$10"));
         assert!(text.contains("Settler"));
         assert!(text.contains("found a city"));
@@ -339,7 +404,7 @@ mod tests {
 
     #[test]
     fn tech_overlay_renders() {
-        let mut app = App::new(42, false);
+        let mut app = App::new(42, false, 2);
         app.show_tech = true;
         let text = render(&mut app, 80, 24);
         assert!(text.contains("Agriculture"));
@@ -347,8 +412,21 @@ mod tests {
     }
 
     #[test]
+    fn game_over_screen_renders() {
+        let mut app = App::new(42, false, 2);
+        app.game.outcome = Some(Outcome::Won("Conquest".into()));
+        let text = render(&mut app, 80, 24);
+        assert!(text.contains("VICTORY"));
+        assert!(text.contains("N new game"));
+        app.game.outcome = None;
+        app.show_scores = true;
+        let text = render(&mut app, 80, 24);
+        assert!(text.contains("(unmet)"));
+    }
+
+    #[test]
     fn help_overlay_renders() {
-        let mut app = App::new(42, false);
+        let mut app = App::new(42, false, 2);
         app.show_help = true;
         let text = render(&mut app, 80, 24);
         assert!(text.contains("end turn"));
@@ -356,9 +434,10 @@ mod tests {
 
     #[test]
     fn tiny_terminal_does_not_panic() {
-        let mut app = App::new(5, true);
+        let mut app = App::new(5, true, 2);
         app.show_help = true;
         app.show_tech = true;
+        app.show_scores = true;
         for (w, h) in [(1, 1), (10, 5), (30, 8), (200, 60)] {
             render(&mut app, w, h);
         }

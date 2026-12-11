@@ -31,15 +31,16 @@ pub struct App {
     pub ascii: bool,
     pub show_help: bool,
     pub show_tech: bool,
+    pub show_scores: bool,
     /// Feedback for the last key press (errors, hints).
     pub status: Option<String>,
     pub should_quit: bool,
 }
 
 impl App {
-    pub fn new(seed: u64, ascii: bool) -> Self {
+    pub fn new(seed: u64, ascii: bool, rivals: usize) -> Self {
         let map = mapgen::generate(seed, mapgen::DEFAULT_WIDTH, mapgen::DEFAULT_HEIGHT);
-        let game = Game::new(map);
+        let game = Game::new(map, rivals);
         let mut app = Self {
             game,
             mode: Mode::Units,
@@ -49,6 +50,7 @@ impl App {
             ascii,
             show_help: false,
             show_tech: false,
+            show_scores: false,
             status: None,
             should_quit: false,
         };
@@ -100,21 +102,42 @@ impl App {
         if key.kind != KeyEventKind::Press {
             return;
         }
-        if self.show_help || self.show_tech {
+        if self.game.outcome.is_some() {
+            // Game over: the score screen stays up; only quit or restart.
+            match key.code {
+                KeyCode::Char('q') => self.should_quit = true,
+                KeyCode::Char('N') => {
+                    *self = Self::new(
+                        crate::random_seed(),
+                        self.ascii,
+                        self.game.players.len() - 1,
+                    )
+                }
+                _ => {}
+            }
+            return;
+        }
+        if self.show_help || self.show_tech || self.show_scores {
             self.show_help = false;
             self.show_tech = false;
+            self.show_scores = false;
             return;
         }
         match key.code {
             KeyCode::Char('q') => return self.should_quit = true,
             KeyCode::Char('?') => return self.show_help = true,
             KeyCode::Char('t') => return self.show_tech = true,
+            KeyCode::Char('v') => return self.show_scores = true,
             KeyCode::Char('B') => {
                 self.buy();
                 return;
             }
             KeyCode::Char('N') => {
-                *self = Self::new(crate::random_seed(), self.ascii);
+                *self = Self::new(
+                    crate::random_seed(),
+                    self.ascii,
+                    self.game.players.len() - 1,
+                );
                 return;
             }
             KeyCode::Char('e') => {
@@ -310,7 +333,7 @@ mod tests {
 
     #[test]
     fn q_quits_and_esc_does_not() {
-        let mut app = App::new(1, false);
+        let mut app = App::new(1, false, 2);
         press(&mut app, KeyCode::Esc);
         assert!(!app.should_quit);
         key(&mut app, 'q');
@@ -319,7 +342,7 @@ mod tests {
 
     #[test]
     fn starts_with_settler_selected_and_f_founds_a_city() {
-        let mut app = App::new(42, false);
+        let mut app = App::new(42, false, 2);
         assert_eq!(selected_kind(&app), Some(UnitKind::Settler));
         key(&mut app, 'f');
         assert!(app.game.cities.iter().any(|c| c.owner == HUMAN));
@@ -328,7 +351,7 @@ mod tests {
 
     #[test]
     fn skipping_everyone_then_enter_ends_the_turn() {
-        let mut app = App::new(42, false);
+        let mut app = App::new(42, false, 2);
         for _ in 0..3 {
             key(&mut app, 's');
         }
@@ -340,7 +363,7 @@ mod tests {
 
     #[test]
     fn look_mode_moves_cursor_not_units() {
-        let mut app = App::new(42, false);
+        let mut app = App::new(42, false, 2);
         let before = app.game.units.clone();
         key(&mut app, 'x');
         assert_eq!(app.mode, Mode::Look);
@@ -352,7 +375,7 @@ mod tests {
 
     #[test]
     fn p_cycles_production_and_b_buys_on_city_under_cursor() {
-        let mut app = App::new(42, false);
+        let mut app = App::new(42, false, 2);
         key(&mut app, 'f');
         let i = app
             .game
@@ -369,8 +392,21 @@ mod tests {
     }
 
     #[test]
+    fn game_over_only_accepts_quit_and_new_game() {
+        let mut app = App::new(1, false, 2);
+        app.game.outcome = Some(crate::core::game::Outcome::Lost("test".into()));
+        key(&mut app, 'e');
+        assert_eq!(app.game.turn, 1);
+        key(&mut app, 'N');
+        assert!(app.game.outcome.is_none());
+        app.game.outcome = Some(crate::core::game::Outcome::Lost("test".into()));
+        key(&mut app, 'q');
+        assert!(app.should_quit);
+    }
+
+    #[test]
     fn t_opens_tech_overlay() {
-        let mut app = App::new(1, false);
+        let mut app = App::new(1, false, 2);
         key(&mut app, 't');
         assert!(app.show_tech);
         key(&mut app, 'j');
@@ -379,7 +415,7 @@ mod tests {
 
     #[test]
     fn help_overlay_swallows_next_key() {
-        let mut app = App::new(1, false);
+        let mut app = App::new(1, false, 2);
         key(&mut app, '?');
         assert!(app.show_help);
         key(&mut app, 'q');

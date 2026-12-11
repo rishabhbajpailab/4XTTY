@@ -2,7 +2,9 @@
 
 A small 4X strategy game (explore, expand, exploit, exterminate) that runs in your terminal, drawn with ASCII symbols and simplified rules.
 
-Status: Phase 3 (economy, tech, combat): explore, expand, build up and conquer a passive rival. AI rivals and win conditions come next. See [docs/PLAN.md](docs/PLAN.md) for the stack, architecture, MVP scope and roadmap.
+Status: Phase 4 (AI rivals): a full game against 1 to 3 AI civs that can be won or lost. Save/load and polish come next.
+
+Win by holding every rival's original capital, or by having the top score after turn 150. You lose if you have no cities and no Settlers left. See [docs/PLAN.md](docs/PLAN.md) for the stack, architecture, MVP scope and roadmap.
 
 ## Run
 
@@ -30,11 +32,12 @@ Or from a clone: `cargo run --release`.
 | `p` | change what the city under the cursor builds |
 | `B` | buy the city's current build with gold |
 | `t` | tech track |
+| `v` | scores |
 | `e` / `Enter` | end turn |
 | `?` | all keys |
 | `q` | quit |
 
-Flags: `--seed N` replays the same world, `--ascii` uses plain ASCII glyphs.
+Flags: `--seed N` replays the same world, `--rivals N` sets 1 to 3 AI rivals (default 2), `--ascii` uses plain ASCII glyphs.
 
 ## Develop
 
