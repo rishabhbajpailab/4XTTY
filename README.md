@@ -2,7 +2,7 @@
 
 A small 4X strategy game (explore, expand, exploit, exterminate) that runs in your terminal, drawn with ASCII symbols and simplified rules.
 
-Status: Phase 0 (skeleton). See [docs/PLAN.md](docs/PLAN.md) for the stack, architecture, MVP scope and roadmap.
+Status: Phase 1 (map and camera): explore a generated world. See [docs/PLAN.md](docs/PLAN.md) for the stack, architecture, MVP scope and roadmap.
 
 ## Run
 
@@ -15,7 +15,17 @@ cargo install --git https://github.com/rishabhbajpailab/4XTTY   # installs to ~/
 4xtty
 ```
 
-Or from a clone: `cargo run --release`. Press `q` to quit.
+Or from a clone: `cargo run --release`.
+
+| Key | Action |
+| --- | --- |
+| `h` `j` `k` `l` / arrows | move cursor |
+| `H` `J` `K` `L` | move 5 tiles |
+| `y` `u` `b` `n` | move diagonally |
+| `r` | new random world |
+| `q` | quit |
+
+Flags: `--seed N` replays the same world, `--ascii` uses plain ASCII glyphs.
 
 ## Develop
 
