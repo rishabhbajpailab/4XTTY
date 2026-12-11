@@ -11,6 +11,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
 use crate::app::{App, Mode};
+use crate::core::game::HUMAN;
+use crate::core::tech::TECHS;
+use crate::core::unit::UnitKind;
 use map_view::MapView;
 use minimap::Minimap;
 
@@ -29,9 +32,22 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Look => "LOOK ",
         Mode::Goto => "GOTO ",
     };
+    let game = &app.game;
+    let me = game.human();
+    let research = match me.researching() {
+        Some(t) => format!(
+            "{} {}/{} ",
+            t.name,
+            me.science,
+            crate::core::tech::cost(me.techs)
+        ),
+        None => "all techs known ".into(),
+    };
     let title = Line::from(vec![
         " 4XTTY ".bold(),
-        format!("turn {} ", app.game.turn).into(),
+        format!("T{} ", game.turn).into(),
+        format!("${}({:+}) ", me.gold, game.gold_per_turn(HUMAN)).yellow(),
+        research.light_blue(),
         mode.black().on_yellow(),
     ]);
     let map_block = Block::bordered().title(title);
@@ -44,6 +60,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_side(frame, app, side_area);
     if app.show_help {
         draw_help(frame);
+    }
+    if app.show_tech {
+        draw_tech(frame, app);
     }
 }
 
@@ -85,10 +104,16 @@ fn draw_side(frame: &mut Frame, app: &App, area: Rect) {
         Some(u) => {
             lines.push(Line::from(vec![
                 Span::styled(u.kind.name(), Style::new().fg(Color::Cyan).bold()),
-                format!("  moves {}/{}", u.moves_left, u.kind.moves()).into(),
+                format!("  mv {}/{}", u.moves_left, u.kind.moves()).into(),
             ]));
+            lines.push(Line::from(format!(
+                "HP {}/10  str {}",
+                u.hp,
+                u.kind.strength()
+            )));
             let hint = match u.kind {
-                crate::core::unit::UnitKind::Settler => "f found  g goto  s skip",
+                UnitKind::Settler => "f found  g goto  s skip",
+                UnitKind::Worker => "i improve  g goto  s skip",
                 _ => "g goto  s skip",
             };
             lines.push(Line::from(hint.dim()));
@@ -101,7 +126,16 @@ fn draw_side(frame: &mut Frame, app: &App, area: Rect) {
     lines.push(Line::from(""));
 
     let p = app.cursor;
-    if let Some(city) = game.city_at(p) {
+    if let Some(city) = game.city_at(p).filter(|c| c.owner != HUMAN) {
+        let owner = game.players[city.owner as usize].name;
+        lines.push(Line::from(vec![
+            Span::styled(city.name.clone(), Style::new().fg(Color::Red).bold()),
+            format!("  size {}", city.size).into(),
+        ]));
+        lines.push(Line::from(format!("Held by {owner}").dim()));
+        lines.push(Line::from(""));
+    }
+    if let Some(city) = game.city_at(p).filter(|c| c.owner == HUMAN) {
         let surplus = city.food_surplus(&game.map);
         let prod = city.yields(&game.map).prod;
         lines.push(Line::from(vec![
@@ -121,7 +155,13 @@ fn draw_side(frame: &mut Frame, app: &App, area: Rect) {
             city.producing.cost(),
             prod
         )));
-        lines.push(Line::from("p change build".dim()));
+        if !city.buildings.is_empty() {
+            let names: Vec<&str> = city.buildings.iter().map(|b| b.name()).collect();
+            lines.push(Line::from(names.join(" ").dim()));
+        }
+        lines.push(Line::from(
+            format!("p change  B buy ${}", game.buy_cost(city)).dim(),
+        ));
         lines.push(Line::from(""));
     }
 
@@ -146,9 +186,25 @@ fn draw_side(frame: &mut Frame, app: &App, area: Rect) {
                     None => "no entry".to_string(),
                 }
             )));
-            let here: Vec<&str> = game.units_at(p).map(|u| u.kind.name()).collect();
-            if !here.is_empty() {
-                lines.push(Line::from(here.join(", ").dim()));
+            if tile.improved {
+                lines.push(Line::from("Improved".dim()));
+            }
+            if let Some(o) = game.owner_of(p) {
+                lines.push(Line::from(
+                    format!("Territory: {}", game.players[o as usize].name).dim(),
+                ));
+            }
+            if game.is_visible(p) {
+                let here: Vec<String> = game
+                    .units_at(p)
+                    .map(|u| {
+                        let tag = if u.owner == HUMAN { "" } else { "enemy " };
+                        format!("{tag}{} {}hp", u.kind.name(), u.hp)
+                    })
+                    .collect();
+                if !here.is_empty() {
+                    lines.push(Line::from(here.join(", ").dim()));
+                }
             }
         }
     } else {
@@ -178,26 +234,67 @@ const HELP: &[(&str, &str)] = &[
     ("y u b n", "move diagonally"),
     ("HJKL", "move cursor 5 tiles"),
     ("f", "found city (Settler)"),
+    ("i", "improve tile (Worker)"),
+    ("move into enemy", "attack / capture city"),
     ("g", "goto: pick tile, Enter"),
     ("s / space", "skip unit this turn"),
     ("Tab", "next unit"),
     ("x", "look mode on/off"),
     ("Enter (look)", "select unit under cursor"),
     ("p", "change city build"),
+    ("B", "buy city build with gold"),
+    ("t", "tech track"),
     ("e", "end turn"),
     ("N", "new game"),
     ("q", "quit"),
 ];
 
-fn draw_help(frame: &mut Frame) {
-    let w = 46.min(frame.area().width);
-    let h = (HELP.len() as u16 + 3).min(frame.area().height);
-    let [area] = Layout::horizontal([Constraint::Length(w)])
+fn centered(frame: &Frame, w: u16, h: u16) -> Rect {
+    let [area] = Layout::horizontal([Constraint::Length(w.min(frame.area().width))])
         .flex(Flex::Center)
         .areas(frame.area());
-    let [area] = Layout::vertical([Constraint::Length(h)])
+    let [area] = Layout::vertical([Constraint::Length(h.min(frame.area().height))])
         .flex(Flex::Center)
         .areas(area);
+    area
+}
+
+fn draw_tech(frame: &mut Frame, app: &App) {
+    let me = app.game.human();
+    let mut lines: Vec<Line> = TECHS
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let (mark, style) = if i < me.techs {
+                ("+", Style::new().fg(Color::Green))
+            } else if i == me.techs {
+                (">", Style::new().fg(Color::LightBlue).bold())
+            } else {
+                (" ", Style::new().dim())
+            };
+            Line::from(vec![
+                Span::styled(format!("{mark} {:<17}", t.name), style),
+                Span::styled(t.unlock.describe(), style),
+            ])
+        })
+        .collect();
+    lines.push(Line::from(
+        format!(
+            "+{} science/turn. Any key to close",
+            app.game.science_per_turn(HUMAN)
+        )
+        .dim(),
+    ));
+    let area = centered(frame, 50, lines.len() as u16 + 2);
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::bordered().title(" Tech ")),
+        area,
+    );
+}
+
+fn draw_help(frame: &mut Frame) {
+    let area = centered(frame, 46, HELP.len() as u16 + 3);
     let mut lines: Vec<Line> = HELP
         .iter()
         .map(|(k, v)| Line::from(vec![format!("{k:<15}").yellow(), (*v).into()]))
@@ -233,10 +330,20 @@ mod tests {
         let mut app = App::new(42, false);
         let text = render(&mut app, 80, 24);
         assert!(text.contains("4XTTY"));
-        assert!(text.contains("turn 1"));
+        assert!(text.contains("T1 "));
+        assert!(text.contains("$10"));
         assert!(text.contains("Settler"));
         assert!(text.contains("found a city"));
         assert!(text.contains('S'), "settler glyph on map");
+    }
+
+    #[test]
+    fn tech_overlay_renders() {
+        let mut app = App::new(42, false);
+        app.show_tech = true;
+        let text = render(&mut app, 80, 24);
+        assert!(text.contains("Agriculture"));
+        assert!(text.contains("Philosophy"));
     }
 
     #[test]
@@ -251,6 +358,7 @@ mod tests {
     fn tiny_terminal_does_not_panic() {
         let mut app = App::new(5, true);
         app.show_help = true;
+        app.show_tech = true;
         for (w, h) in [(1, 1), (10, 5), (30, 8), (200, 60)] {
             render(&mut app, w, h);
         }

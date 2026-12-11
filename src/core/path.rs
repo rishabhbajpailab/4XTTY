@@ -70,6 +70,7 @@ mod tests {
                     _ => Terrain::Grassland,
                 },
                 resource: None,
+                improved: false,
             })
             .collect();
         Map::new(rows[0].len() as u16, rows.len() as u16, 0, tiles)

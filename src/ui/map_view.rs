@@ -72,6 +72,12 @@ impl Widget for MapView<'_> {
                 if !visible {
                     style = Style::new().fg(Color::DarkGray);
                 }
+                // Territory: a dark tint behind the tile.
+                match game.owner_of(p) {
+                    Some(HUMAN) => style = style.bg(Color::Indexed(17)),
+                    Some(_) => style = style.bg(Color::Indexed(52)),
+                    None => {}
+                }
                 if p == app.cursor {
                     let m = if app.mode == Mode::Units {
                         Modifier::REVERSED

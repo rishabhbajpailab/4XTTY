@@ -88,6 +88,14 @@ Colour marks the owner. Fog of war hides unexplored tiles and dims seen-but-not-
 
 Content: 7 units (Settler, Worker, Scout, Warrior, Archer; Swordsman and Horseman from tech), 5 buildings (Granary, Workshop, Market, Walls, Library), a 10-step linear tech track, 1 to 3 priority-list AI rivals. Win by conquest or score at turn 150; lose with no cities. Autosave after every action and on quit; launching resumes the last game.
 
+### Rules as built (Phase 3)
+
+- Tech track: Agriculture (Worker), Pottery (Granary), Mining (Workshop), Bronze Working (Swordsman), Currency (Market), Masonry (Walls), Horseback Riding (Horseman), Writing (Library), Construction (+25% city defence), Philosophy (+2 science per city). Tech n costs 20 + 15n science; cities make 1 science per citizen.
+- Gold: the city tile always yields at least 1 gold and 1 production. 3 units plus 2 per city are free; each extra costs 1 gold a turn. At 0 gold a unit outside a city disbands. Rush-buy costs 2 gold per missing production.
+- Workers improve their tile once: farm (+1 food) on grassland, mine (+1 production) on hills or forest.
+- Combat: the defender also hits back (3 x defender / attacker strength ±1). Units that neither moved nor fought heal 1 HP a turn, 3 in a friendly city. Walls +100%, city +50%, hills/forest +50%.
+- Territory: tiles within 2 of a city. Settlers cannot found cities in foreign territory.
+
 ## Phases
 
 Each phase ends with something runnable.

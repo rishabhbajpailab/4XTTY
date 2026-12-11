@@ -2,8 +2,6 @@
 
 use super::map::Pos;
 
-// Worker, Swordsman and Horseman arrive with tech in Phase 3.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnitKind {
     Settler,
@@ -15,13 +13,18 @@ pub enum UnitKind {
     Horseman,
 }
 
-/// What cities can build before tech exists (Phase 3 adds the rest).
-pub const BUILDABLE: [UnitKind; 4] = [
+pub const ALL_UNITS: [UnitKind; 7] = [
     UnitKind::Warrior,
     UnitKind::Settler,
+    UnitKind::Worker,
     UnitKind::Scout,
     UnitKind::Archer,
+    UnitKind::Swordsman,
+    UnitKind::Horseman,
 ];
+
+/// Full hit points.
+pub const MAX_HP: u8 = 10;
 
 impl UnitKind {
     pub fn name(self) -> &'static str {
@@ -56,6 +59,29 @@ impl UnitKind {
         }
     }
 
+    /// Combat strength; 0 means it cannot fight and is destroyed if attacked.
+    pub fn strength(self) -> u8 {
+        match self {
+            UnitKind::Settler | UnitKind::Worker => 0,
+            UnitKind::Scout => 1,
+            UnitKind::Warrior => 2,
+            UnitKind::Archer | UnitKind::Horseman => 3,
+            UnitKind::Swordsman => 4,
+        }
+    }
+
+    pub fn is_military(self) -> bool {
+        self.strength() > 0
+    }
+
+    /// Available without any tech.
+    pub fn is_basic(self) -> bool {
+        matches!(
+            self,
+            UnitKind::Warrior | UnitKind::Settler | UnitKind::Scout | UnitKind::Archer
+        )
+    }
+
     /// Production needed to build one.
     pub fn cost(self) -> u32 {
         match self {
@@ -76,6 +102,9 @@ pub struct Unit {
     pub kind: UnitKind,
     pub pos: Pos,
     pub moves_left: u8,
+    pub hp: u8,
+    /// Took part in combat this turn (no healing).
+    pub fought: bool,
     /// Skipped by the player for the rest of this turn.
     pub skipped: bool,
     /// Remaining steps of a multi-turn move, next step first.
@@ -90,6 +119,8 @@ impl Unit {
             kind,
             pos,
             moves_left: kind.moves(),
+            hp: MAX_HP,
+            fought: false,
             skipped: false,
             path: Vec::new(),
         }
