@@ -1,46 +1,57 @@
-//! Application shell: owns the event loop and top-level state.
+//! Application shell: the event loop, input modes and UI-only state.
 
 use std::io;
 
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 
-use crate::core::map::Map;
+use crate::core::game::{Command, Game, HUMAN};
+use crate::core::map::Pos;
 use crate::mapgen;
 use crate::ui;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Pos {
-    pub x: u16,
-    pub y: u16,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Keys order the selected unit.
+    Units,
+    /// Keys move a free cursor to inspect the map.
+    Look,
+    /// Keys move a cursor to choose a travel destination.
+    Goto,
 }
 
 #[derive(Debug)]
 pub struct App {
-    pub map: Map,
+    pub game: Game,
+    pub mode: Mode,
+    pub selected: Option<u32>,
     pub cursor: Pos,
     /// Top-left map tile shown in the viewport.
     pub camera: Pos,
     pub ascii: bool,
-    pub turn: u32,
+    pub show_help: bool,
+    /// Feedback for the last key press (errors, hints).
+    pub status: Option<String>,
     pub should_quit: bool,
 }
 
 impl App {
     pub fn new(seed: u64, ascii: bool) -> Self {
         let map = mapgen::generate(seed, mapgen::DEFAULT_WIDTH, mapgen::DEFAULT_HEIGHT);
-        let cursor = Pos {
-            x: map.width / 2,
-            y: map.height / 2,
-        };
-        Self {
-            map,
-            cursor,
+        let game = Game::new(map);
+        let mut app = Self {
+            game,
+            mode: Mode::Units,
+            selected: None,
+            cursor: Pos::default(),
             camera: Pos::default(),
             ascii,
-            turn: 1,
+            show_help: false,
+            status: None,
             should_quit: false,
-        }
+        };
+        app.select_next(None);
+        app
     }
 
     /// Draw and handle input until the player quits.
@@ -56,55 +67,191 @@ impl App {
         Ok(())
     }
 
+    fn select_next(&mut self, after: Option<u32>) {
+        self.selected = self.game.next_ready_unit(after);
+        if let Some(u) = self.selected.and_then(|id| self.game.unit(id)) {
+            self.cursor = u.pos;
+        }
+    }
+
+    /// Run a command, show any error, and move on to the next unit if this
+    /// one is done for the turn.
+    fn exec(&mut self, cmd: Command) {
+        match self.game.apply(cmd) {
+            Ok(()) => self.status = None,
+            Err(e) => self.status = Some(e),
+        }
+        let current = self.selected;
+        let still_ready = current
+            .and_then(|id| self.game.unit(id))
+            .is_some_and(|u| u.is_ready());
+        if still_ready {
+            if let Some(u) = current.and_then(|id| self.game.unit(id)) {
+                self.cursor = u.pos;
+            }
+        } else {
+            self.select_next(current);
+        }
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) {
         if key.kind != KeyEventKind::Press {
             return;
         }
-        let step = |dx, dy| (dx, dy);
-        let delta = match key.code {
-            KeyCode::Char('q') => {
-                self.should_quit = true;
-                None
+        if self.show_help {
+            self.show_help = false;
+            return;
+        }
+        match key.code {
+            KeyCode::Char('q') => return self.should_quit = true,
+            KeyCode::Char('?') => return self.show_help = true,
+            KeyCode::Char('N') => {
+                *self = Self::new(crate::random_seed(), self.ascii);
+                return;
             }
-            KeyCode::Char('r') => {
-                self.new_world(crate::random_seed());
-                None
+            KeyCode::Char('e') => {
+                self.end_turn();
+                return;
             }
-            KeyCode::Left | KeyCode::Char('h') => Some(step(-1, 0)),
-            KeyCode::Right | KeyCode::Char('l') => Some(step(1, 0)),
-            KeyCode::Up | KeyCode::Char('k') => Some(step(0, -1)),
-            KeyCode::Down | KeyCode::Char('j') => Some(step(0, 1)),
-            KeyCode::Char('y') => Some(step(-1, -1)),
-            KeyCode::Char('u') => Some(step(1, -1)),
-            KeyCode::Char('b') => Some(step(-1, 1)),
-            KeyCode::Char('n') => Some(step(1, 1)),
-            KeyCode::Char('H') => Some(step(-5, 0)),
-            KeyCode::Char('L') => Some(step(5, 0)),
-            KeyCode::Char('K') => Some(step(0, -5)),
-            KeyCode::Char('J') => Some(step(0, 5)),
-            _ => None,
+            KeyCode::Char('p') => {
+                self.cycle_production();
+                return;
+            }
+            _ => {}
+        }
+        let dir = direction(key.code);
+        match self.mode {
+            Mode::Units => self.unit_key(key.code, dir),
+            Mode::Look | Mode::Goto => self.cursor_key(key.code, dir),
+        }
+    }
+
+    fn unit_key(&mut self, code: KeyCode, dir: Option<(i32, i32)>) {
+        let Some(unit) = self.selected else {
+            // Nobody needs orders: keys browse the map, Enter ends the turn.
+            match code {
+                KeyCode::Enter => self.end_turn(),
+                KeyCode::Char('x') => self.mode = Mode::Look,
+                _ => {
+                    if let Some((dx, dy)) = dir {
+                        self.move_cursor(dx, dy);
+                    }
+                }
+            }
+            return;
         };
-        if let Some((dx, dy)) = delta {
+        if let Some((dx, dy)) = dir {
+            if dx.abs() <= 1 && dy.abs() <= 1 {
+                self.exec(Command::Step { unit, dx, dy });
+            }
+            return;
+        }
+        match code {
+            KeyCode::Char('f') => self.exec(Command::FoundCity { unit }),
+            KeyCode::Char('s') | KeyCode::Char(' ') => self.exec(Command::Skip { unit }),
+            KeyCode::Char('g') => {
+                self.mode = Mode::Goto;
+                self.status = Some("Pick a destination, then Enter or g".into());
+            }
+            KeyCode::Char('x') => self.mode = Mode::Look,
+            KeyCode::Tab => self.select_next(Some(unit)),
+            _ => {}
+        }
+    }
+
+    fn cursor_key(&mut self, code: KeyCode, dir: Option<(i32, i32)>) {
+        if let Some((dx, dy)) = dir {
             self.move_cursor(dx, dy);
+            return;
+        }
+        match (self.mode, code) {
+            (Mode::Goto, KeyCode::Enter | KeyCode::Char('g')) => {
+                self.mode = Mode::Units;
+                if let Some(unit) = self.selected {
+                    let target = self.cursor;
+                    self.exec(Command::Goto { unit, target });
+                }
+            }
+            (Mode::Look, KeyCode::Enter) => {
+                // Select (and wake) one of our units under the cursor.
+                let id = self
+                    .game
+                    .units_at(self.cursor)
+                    .find(|u| u.owner == HUMAN)
+                    .map(|u| u.id);
+                if let Some(unit) = id {
+                    self.selected = Some(unit);
+                    self.mode = Mode::Units;
+                    self.exec(Command::Wake { unit });
+                }
+            }
+            (_, KeyCode::Char('x')) => {
+                self.mode = Mode::Units;
+                self.status = None;
+                match self.selected.and_then(|id| self.game.unit(id)) {
+                    Some(u) => self.cursor = u.pos,
+                    None => self.select_next(None),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn end_turn(&mut self) {
+        self.mode = Mode::Units;
+        self.exec(Command::EndTurn);
+        self.select_next(None);
+        if self.selected.is_none() {
+            self.status = Some("No units need orders".into());
+        }
+    }
+
+    fn cycle_production(&mut self) {
+        let city = self
+            .game
+            .city_at(self.cursor)
+            .filter(|c| c.owner == HUMAN)
+            .map(|c| c.id);
+        match city {
+            Some(city) => {
+                let _ = self.game.apply(Command::CycleProduction { city });
+            }
+            None => self.status = Some("Put the cursor on one of your cities".into()),
         }
     }
 
     pub fn move_cursor(&mut self, dx: i32, dy: i32) {
         let clamp = |v: u16, d: i32, max: u16| (v as i32 + d).clamp(0, max as i32 - 1) as u16;
-        self.cursor.x = clamp(self.cursor.x, dx, self.map.width);
-        self.cursor.y = clamp(self.cursor.y, dy, self.map.height);
-    }
-
-    pub fn new_world(&mut self, seed: u64) {
-        *self = Self::new(seed, self.ascii);
+        self.cursor.x = clamp(self.cursor.x, dx, self.game.map.width);
+        self.cursor.y = clamp(self.cursor.y, dy, self.game.map.height);
     }
 
     /// Scroll the camera just enough to keep the cursor visible with a margin,
     /// never showing space past the map edge.
     pub fn follow_cursor(&mut self, view_w: u16, view_h: u16) {
-        self.camera.x = follow_axis(self.camera.x, self.cursor.x, view_w, self.map.width);
-        self.camera.y = follow_axis(self.camera.y, self.cursor.y, view_h, self.map.height);
+        let map = &self.game.map;
+        self.camera.x = follow_axis(self.camera.x, self.cursor.x, view_w, map.width);
+        self.camera.y = follow_axis(self.camera.y, self.cursor.y, view_h, map.height);
     }
+}
+
+/// Direction keys: hjkl/arrows, yubn diagonals, HJKL for 5 tiles.
+fn direction(code: KeyCode) -> Option<(i32, i32)> {
+    Some(match code {
+        KeyCode::Left | KeyCode::Char('h') => (-1, 0),
+        KeyCode::Right | KeyCode::Char('l') => (1, 0),
+        KeyCode::Up | KeyCode::Char('k') => (0, -1),
+        KeyCode::Down | KeyCode::Char('j') => (0, 1),
+        KeyCode::Char('y') => (-1, -1),
+        KeyCode::Char('u') => (1, -1),
+        KeyCode::Char('b') => (-1, 1),
+        KeyCode::Char('n') => (1, 1),
+        KeyCode::Char('H') => (-5, 0),
+        KeyCode::Char('L') => (5, 0),
+        KeyCode::Char('K') => (0, -5),
+        KeyCode::Char('J') => (0, 5),
+        _ => return None,
+    })
 }
 
 fn follow_axis(cam: u16, cur: u16, view: u16, size: u16) -> u16 {
@@ -124,52 +271,81 @@ fn follow_axis(cam: u16, cur: u16, view: u16, size: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::unit::UnitKind;
     use ratatui::crossterm::event::KeyModifiers;
 
     fn press(app: &mut App, c: KeyCode) {
         app.handle_key(KeyEvent::new(c, KeyModifiers::NONE));
     }
 
+    fn key(app: &mut App, c: char) {
+        press(app, KeyCode::Char(c));
+    }
+
+    fn selected_kind(app: &App) -> Option<UnitKind> {
+        app.selected
+            .and_then(|id| app.game.unit(id))
+            .map(|u| u.kind)
+    }
+
     #[test]
-    fn q_quits() {
+    fn q_quits_and_esc_does_not() {
         let mut app = App::new(1, false);
-        press(&mut app, KeyCode::Char('q'));
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.should_quit);
+        key(&mut app, 'q');
         assert!(app.should_quit);
     }
 
     #[test]
-    fn esc_does_not_quit() {
-        let mut app = App::new(1, false);
-        press(&mut app, KeyCode::Esc);
-        assert!(!app.should_quit);
+    fn starts_with_settler_selected_and_f_founds_a_city() {
+        let mut app = App::new(42, false);
+        assert_eq!(selected_kind(&app), Some(UnitKind::Settler));
+        key(&mut app, 'f');
+        assert_eq!(app.game.cities.len(), 1);
+        assert_eq!(selected_kind(&app), Some(UnitKind::Warrior));
     }
 
     #[test]
-    fn cursor_moves_and_clamps() {
-        let mut app = App::new(1, false);
-        let start = app.cursor;
-        press(&mut app, KeyCode::Char('l'));
-        press(&mut app, KeyCode::Char('j'));
-        assert_eq!(
-            app.cursor,
-            Pos {
-                x: start.x + 1,
-                y: start.y + 1
-            }
-        );
-        for _ in 0..100 {
-            press(&mut app, KeyCode::Char('y'));
+    fn skipping_everyone_then_enter_ends_the_turn() {
+        let mut app = App::new(42, false);
+        for _ in 0..3 {
+            key(&mut app, 's');
         }
-        assert_eq!(app.cursor, Pos { x: 0, y: 0 });
-        app.move_cursor(1000, 1000);
-        assert_eq!(app.cursor, Pos { x: 59, y: 29 });
+        assert_eq!(app.selected, None);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.game.turn, 2);
+        assert_eq!(selected_kind(&app), Some(UnitKind::Settler));
     }
 
     #[test]
-    fn r_makes_a_new_world() {
+    fn look_mode_moves_cursor_not_units() {
+        let mut app = App::new(42, false);
+        let before = app.game.units.clone();
+        key(&mut app, 'x');
+        assert_eq!(app.mode, Mode::Look);
+        key(&mut app, 'L');
+        assert_eq!(app.game.units, before);
+        key(&mut app, 'x');
+        assert_eq!(app.mode, Mode::Units);
+    }
+
+    #[test]
+    fn p_cycles_production_on_city_under_cursor() {
+        let mut app = App::new(42, false);
+        key(&mut app, 'f');
+        app.cursor = app.game.cities[0].pos;
+        key(&mut app, 'p');
+        assert_eq!(app.game.cities[0].producing, UnitKind::Settler);
+    }
+
+    #[test]
+    fn help_overlay_swallows_next_key() {
         let mut app = App::new(1, false);
-        press(&mut app, KeyCode::Char('r'));
-        assert_ne!(app.map.seed, 1);
+        key(&mut app, '?');
+        assert!(app.show_help);
+        key(&mut app, 'q');
+        assert!(!app.should_quit && !app.show_help);
     }
 
     #[test]
