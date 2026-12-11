@@ -116,7 +116,11 @@ pub fn generate(seed: u64, width: u16, height: u16) -> Map {
                     Terrain::Forest if roll < RESOURCE_CHANCE / 2.0 => Resource::Gems,
                     _ => Resource::Wheat,
                 });
-            Tile { terrain, resource }
+            Tile {
+                terrain,
+                resource,
+                improved: false,
+            }
         })
         .collect();
 

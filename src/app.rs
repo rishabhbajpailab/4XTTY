@@ -30,6 +30,7 @@ pub struct App {
     pub camera: Pos,
     pub ascii: bool,
     pub show_help: bool,
+    pub show_tech: bool,
     /// Feedback for the last key press (errors, hints).
     pub status: Option<String>,
     pub should_quit: bool,
@@ -47,6 +48,7 @@ impl App {
             camera: Pos::default(),
             ascii,
             show_help: false,
+            show_tech: false,
             status: None,
             should_quit: false,
         };
@@ -98,13 +100,19 @@ impl App {
         if key.kind != KeyEventKind::Press {
             return;
         }
-        if self.show_help {
+        if self.show_help || self.show_tech {
             self.show_help = false;
+            self.show_tech = false;
             return;
         }
         match key.code {
             KeyCode::Char('q') => return self.should_quit = true,
             KeyCode::Char('?') => return self.show_help = true,
+            KeyCode::Char('t') => return self.show_tech = true,
+            KeyCode::Char('B') => {
+                self.buy();
+                return;
+            }
             KeyCode::Char('N') => {
                 *self = Self::new(crate::random_seed(), self.ascii);
                 return;
@@ -148,6 +156,7 @@ impl App {
         }
         match code {
             KeyCode::Char('f') => self.exec(Command::FoundCity { unit }),
+            KeyCode::Char('i') => self.exec(Command::Improve { unit }),
             KeyCode::Char('s') | KeyCode::Char(' ') => self.exec(Command::Skip { unit }),
             KeyCode::Char('g') => {
                 self.mode = Mode::Goto;
@@ -206,17 +215,27 @@ impl App {
         }
     }
 
-    fn cycle_production(&mut self) {
+    fn city_under_cursor(&mut self) -> Option<u32> {
         let city = self
             .game
             .city_at(self.cursor)
             .filter(|c| c.owner == HUMAN)
             .map(|c| c.id);
-        match city {
-            Some(city) => {
-                let _ = self.game.apply(Command::CycleProduction { city });
-            }
-            None => self.status = Some("Put the cursor on one of your cities".into()),
+        if city.is_none() {
+            self.status = Some("Put the cursor on one of your cities (x to look)".into());
+        }
+        city
+    }
+
+    fn cycle_production(&mut self) {
+        if let Some(city) = self.city_under_cursor() {
+            let _ = self.game.apply(Command::CycleProduction { city });
+        }
+    }
+
+    fn buy(&mut self) {
+        if let Some(city) = self.city_under_cursor() {
+            self.status = self.game.apply(Command::Buy { city }).err();
         }
     }
 
@@ -271,6 +290,7 @@ fn follow_axis(cam: u16, cur: u16, view: u16, size: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::city::Build;
     use crate::core::unit::UnitKind;
     use ratatui::crossterm::event::KeyModifiers;
 
@@ -302,7 +322,7 @@ mod tests {
         let mut app = App::new(42, false);
         assert_eq!(selected_kind(&app), Some(UnitKind::Settler));
         key(&mut app, 'f');
-        assert_eq!(app.game.cities.len(), 1);
+        assert!(app.game.cities.iter().any(|c| c.owner == HUMAN));
         assert_eq!(selected_kind(&app), Some(UnitKind::Warrior));
     }
 
@@ -331,12 +351,30 @@ mod tests {
     }
 
     #[test]
-    fn p_cycles_production_on_city_under_cursor() {
+    fn p_cycles_production_and_b_buys_on_city_under_cursor() {
         let mut app = App::new(42, false);
         key(&mut app, 'f');
-        app.cursor = app.game.cities[0].pos;
+        let i = app
+            .game
+            .cities
+            .iter()
+            .position(|c| c.owner == HUMAN)
+            .unwrap();
+        app.cursor = app.game.cities[i].pos;
         key(&mut app, 'p');
-        assert_eq!(app.game.cities[0].producing, UnitKind::Settler);
+        assert_eq!(app.game.cities[i].producing, Build::Unit(UnitKind::Settler));
+        app.game.players[0].gold = 500;
+        key(&mut app, 'B');
+        assert_eq!(app.game.cities[i].prod, 30);
+    }
+
+    #[test]
+    fn t_opens_tech_overlay() {
+        let mut app = App::new(1, false);
+        key(&mut app, 't');
+        assert!(app.show_tech);
+        key(&mut app, 'j');
+        assert!(!app.show_tech);
     }
 
     #[test]

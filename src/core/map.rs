@@ -89,6 +89,9 @@ impl Resource {
 pub struct Tile {
     pub terrain: Terrain,
     pub resource: Option<Resource>,
+    /// Improved by a Worker: farm (+1 food) on grassland, mine (+1 prod)
+    /// on hills and forest.
+    pub improved: bool,
 }
 
 impl Tile {
@@ -100,7 +103,18 @@ impl Tile {
             Some(Resource::Gems) => y.gold += 1,
             None => {}
         }
+        if self.improved {
+            match self.terrain {
+                Terrain::Grassland => y.food += 1,
+                Terrain::Hills | Terrain::Forest => y.prod += 1,
+                Terrain::Water => {}
+            }
+        }
         y
+    }
+
+    pub fn can_improve(&self) -> bool {
+        !self.improved && self.terrain != Terrain::Water
     }
 }
 
@@ -157,6 +171,15 @@ impl Map {
         self.get(p.x, p.y)
     }
 
+    pub fn at_mut(&mut self, p: Pos) -> Option<&mut Tile> {
+        if self.contains(p) {
+            let i = self.index(p);
+            Some(&mut self.tiles[i])
+        } else {
+            None
+        }
+    }
+
     pub fn contains(&self, p: Pos) -> bool {
         p.x < self.width && p.y < self.height
     }
@@ -199,6 +222,7 @@ mod tests {
         let t = Tile {
             terrain: Terrain::Hills,
             resource: Some(Resource::Iron),
+            improved: false,
         };
         assert_eq!(
             t.yields(),
@@ -221,7 +245,8 @@ mod tests {
             vec![
                 Tile {
                     terrain: Terrain::Water,
-                    resource: None
+                    resource: None,
+                    improved: false,
                 };
                 9
             ],
@@ -235,6 +260,7 @@ mod tests {
         let tile = Tile {
             terrain: Terrain::Water,
             resource: None,
+            improved: false,
         };
         let map = Map::new(2, 2, 0, vec![tile; 4]);
         assert!(map.get(1, 1).is_some());
