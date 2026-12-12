@@ -64,8 +64,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.show_tech {
         draw_tech(frame, app);
     }
+    if app.show_log {
+        draw_log_overlay(frame, app, 20, " Log ", "any key to close");
+    }
+    if app.welcome {
+        draw_welcome(frame, app);
+    }
     if app.show_scores || app.game.outcome.is_some() {
         draw_scores(frame, app);
+    }
+    if app.no_color {
+        strip_colors(frame);
     }
 }
 
@@ -130,7 +139,7 @@ fn draw_side(frame: &mut Frame, app: &App, area: Rect) {
 
     let p = app.cursor;
     if let Some(city) = game.city_at(p).filter(|c| c.owner != HUMAN) {
-        let owner = game.players[city.owner as usize].name;
+        let owner = &game.players[city.owner as usize].name;
         lines.push(Line::from(vec![
             Span::styled(city.name.clone(), Style::new().fg(Color::Red).bold()),
             format!("  size {}", city.size).into(),
@@ -248,6 +257,7 @@ const HELP: &[(&str, &str)] = &[
     ("B", "buy city build with gold"),
     ("t", "tech track"),
     ("v", "scores and victory"),
+    ("m", "message log"),
     ("e", "end turn"),
     ("N", "new game"),
     ("q", "quit"),
@@ -297,6 +307,78 @@ fn draw_tech(frame: &mut Frame, app: &App) {
     );
 }
 
+/// Remove every colour, keeping bold/reverse so the cursor still shows.
+fn strip_colors(frame: &mut Frame) {
+    for cell in frame.buffer_mut().content.iter_mut() {
+        cell.fg = Color::Reset;
+        cell.bg = Color::Reset;
+    }
+}
+
+fn draw_log_overlay(frame: &mut Frame, app: &App, n: usize, title: &str, footer: &str) {
+    let mut lines: Vec<Line> = app
+        .game
+        .log
+        .iter()
+        .rev()
+        .take(n)
+        .rev()
+        .map(|l| Line::from(l.as_str()))
+        .collect();
+    if lines.is_empty() {
+        lines.push(Line::from("Nothing yet".dim()));
+    }
+    lines.push(Line::from(footer.dim()));
+    let area = centered(frame, 64, lines.len() as u16 + 2);
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: true })
+            .block(Block::bordered().title(title.to_string())),
+        area,
+    );
+}
+
+/// Shown when resuming a saved game: where you are and what happened.
+fn draw_welcome(frame: &mut Frame, app: &App) {
+    let game = &app.game;
+    let me = game.human();
+    let cities = game.cities.iter().filter(|c| c.owner == HUMAN).count();
+    let research = me
+        .researching()
+        .map(|t| format!("researching {}", t.name))
+        .unwrap_or_else(|| "all techs known".into());
+    let mut lines = vec![
+        Line::from(format!("Turn {} of {}", game.turn, MAX_TURNS).bold()),
+        Line::from(format!(
+            "{cities} {}, {} gold ({:+}/turn), {research}",
+            if cities == 1 { "city" } else { "cities" },
+            me.gold,
+            game.gold_per_turn(HUMAN)
+        )),
+        Line::from(""),
+        Line::from("Recent events:".dim()),
+    ];
+    lines.extend(
+        game.log
+            .iter()
+            .rev()
+            .take(6)
+            .rev()
+            .map(|l| Line::from(l.as_str())),
+    );
+    lines.push(Line::from(""));
+    lines.push(Line::from("any key to continue".dim()));
+    let area = centered(frame, 64, lines.len() as u16 + 2);
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: true })
+            .block(Block::bordered().title(" Welcome back ")),
+        area,
+    );
+}
+
 fn draw_scores(frame: &mut Frame, app: &App) {
     let game = &app.game;
     let mut lines = Vec::new();
@@ -330,7 +412,7 @@ fn draw_scores(frame: &mut Frame, app: &App) {
     for s in scores {
         let p = &game.players[s.owner as usize];
         let known = s.owner == HUMAN || p.met || game.outcome.is_some();
-        let name = if known { p.name } else { "(unmet)" };
+        let name = if known { p.name.as_str() } else { "(unmet)" };
         let row = format!(
             "{name:<12}{:>7}{:>6}{:>6}{:>7}",
             s.cities, s.population, s.techs, s.total
@@ -420,8 +502,39 @@ mod tests {
         assert!(text.contains("N new game"));
         app.game.outcome = None;
         app.show_scores = true;
+        app.show_log = true;
+        app.welcome = true;
         let text = render(&mut app, 80, 24);
         assert!(text.contains("(unmet)"));
+    }
+
+    #[test]
+    fn welcome_and_log_overlays_render() {
+        let mut app = App::new(42, false, 2);
+        app.welcome = true;
+        let text = render(&mut app, 80, 24);
+        assert!(text.contains("Welcome back"));
+        assert!(text.contains("Settlers arrive"));
+        app.welcome = false;
+        app.show_log = true;
+        let text = render(&mut app, 80, 24);
+        assert!(text.contains(" Log "));
+    }
+
+    #[test]
+    fn no_color_strips_all_colours() {
+        let mut app = App::new(42, false, 2);
+        app.no_color = true;
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .all(|c| c.fg == Color::Reset && c.bg == Color::Reset)
+        );
     }
 
     #[test]

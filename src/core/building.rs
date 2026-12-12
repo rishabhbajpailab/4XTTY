@@ -1,6 +1,7 @@
 //! City buildings: each gives one flat bonus.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Building {
     Granary,
     Workshop,

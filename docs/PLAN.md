@@ -26,7 +26,7 @@ Living version with comments: [Claude Doc](https://claude.ai/artifact/BuD89LFB44
 **User space only**
 
 - Install with `cargo install --git https://github.com/rishabhbajpailab/4XTTY` (to `~/.cargo/bin`) or by dropping a release binary into `~/.local/bin`.
-- Saves, config and logs under XDG user dirs (`$XDG_DATA_HOME/4xtty`, default `~/.local/share/4xtty`; `$XDG_CONFIG_HOME/4xtty`), via the `directories` crate so macOS uses `~/Library/Application Support`.
+- Saves under the user's data dir (`$XDG_DATA_HOME/4xtty`, default `~/.local/share/4xtty`; `~/Library/Application Support/4xtty` on macOS; `%APPDATA%\4xtty` on Windows), resolved by a few lines of code rather than a crate. Saves are JSON with a version field (serde + serde_json).
 - No system packages, daemons, network access, open ports or writes outside those dirs.
 - Static release binaries (Linux musl, macOS, Windows) so no shared-library install is needed.
 
@@ -40,7 +40,7 @@ Rust gives a fast single static binary that runs in any modern terminal on macOS
 | Go + bubbletea | Simple language; one binary; Elm-style loop | Scrolling tile map needs more hand work |
 | Python + textual | Fastest prototype | Slow AI turns; hard to package |
 
-Supporting crates: `rand` + `rand_chacha` (seeded maps), `noise` (terrain), `serde` + `ron` (saves and balance data), `directories` (per-user save paths), `pathfinding` (A*), `clap` (CLI flags such as `--seed`). CI runs fmt, clippy and tests.
+As built, the only dependencies are `ratatui`, `serde` and `serde_json` (saves). Noise, RNG, A*, save paths and argument parsing are a few lines each in the repo, which keeps builds fast and guarantees a seed always produces the same world. CI runs fmt, clippy and tests on Linux, macOS and Windows; tagging `v*` builds release binaries.
 
 ## Architecture
 
