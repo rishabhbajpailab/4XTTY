@@ -1,6 +1,7 @@
 //! Application shell: the event loop, input modes and UI-only state.
 
 use std::io;
+use std::path::PathBuf;
 
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
@@ -8,6 +9,7 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use crate::core::game::{Command, Game, HUMAN};
 use crate::core::map::Pos;
 use crate::mapgen;
+use crate::save;
 use crate::ui;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +34,14 @@ pub struct App {
     pub show_help: bool,
     pub show_tech: bool,
     pub show_scores: bool,
+    pub show_log: bool,
+    /// "Welcome back" summary shown when resuming a saved game.
+    pub welcome: bool,
+    /// Strip all colours when drawing (--no-color / NO_COLOR).
+    pub no_color: bool,
+    /// Where to autosave; `None` disables saving.
+    pub save_path: Option<PathBuf>,
+    save_failed: bool,
     /// Feedback for the last key press (errors, hints).
     pub status: Option<String>,
     pub should_quit: bool,
@@ -40,7 +50,17 @@ pub struct App {
 impl App {
     pub fn new(seed: u64, ascii: bool, rivals: usize) -> Self {
         let map = mapgen::generate(seed, mapgen::DEFAULT_WIDTH, mapgen::DEFAULT_HEIGHT);
-        let game = Game::new(map, rivals);
+        Self::with_game(Game::new(map, rivals), ascii)
+    }
+
+    /// Continue a saved game.
+    pub fn resume(game: Game, ascii: bool) -> Self {
+        let mut app = Self::with_game(game, ascii);
+        app.welcome = true;
+        app
+    }
+
+    fn with_game(game: Game, ascii: bool) -> Self {
         let mut app = Self {
             game,
             mode: Mode::Units,
@@ -51,6 +71,11 @@ impl App {
             show_help: false,
             show_tech: false,
             show_scores: false,
+            show_log: false,
+            welcome: false,
+            no_color: false,
+            save_path: None,
+            save_failed: false,
             status: None,
             should_quit: false,
         };
@@ -66,9 +91,37 @@ impl App {
             terminal.draw(|frame| ui::draw(frame, self))?;
             if let Event::Key(key) = event::read()? {
                 self.handle_key(key);
+                self.autosave();
             }
         }
         Ok(())
+    }
+
+    /// Save after every action so closing the pane never loses progress.
+    pub fn autosave(&mut self) {
+        let Some(path) = &self.save_path else { return };
+        match save::save(&self.game, path) {
+            Ok(()) => self.save_failed = false,
+            Err(e) => {
+                // Say so once, not on every key press.
+                if !self.save_failed {
+                    self.status = Some(format!("Autosave failed: {e}"));
+                }
+                self.save_failed = true;
+            }
+        }
+    }
+
+    /// Start a fresh game, keeping display and save settings.
+    fn restart(&mut self) {
+        let mut fresh = Self::new(
+            crate::random_seed(),
+            self.ascii,
+            self.game.players.len() - 1,
+        );
+        fresh.no_color = self.no_color;
+        fresh.save_path = self.save_path.take();
+        *self = fresh;
     }
 
     fn select_next(&mut self, after: Option<u32>) {
@@ -107,20 +160,18 @@ impl App {
             match key.code {
                 KeyCode::Char('q') => self.should_quit = true,
                 KeyCode::Char('N') => {
-                    *self = Self::new(
-                        crate::random_seed(),
-                        self.ascii,
-                        self.game.players.len() - 1,
-                    )
+                    self.restart();
                 }
                 _ => {}
             }
             return;
         }
-        if self.show_help || self.show_tech || self.show_scores {
+        if self.show_help || self.show_tech || self.show_scores || self.show_log || self.welcome {
             self.show_help = false;
             self.show_tech = false;
             self.show_scores = false;
+            self.show_log = false;
+            self.welcome = false;
             return;
         }
         match key.code {
@@ -128,16 +179,13 @@ impl App {
             KeyCode::Char('?') => return self.show_help = true,
             KeyCode::Char('t') => return self.show_tech = true,
             KeyCode::Char('v') => return self.show_scores = true,
+            KeyCode::Char('m') => return self.show_log = true,
             KeyCode::Char('B') => {
                 self.buy();
                 return;
             }
             KeyCode::Char('N') => {
-                *self = Self::new(
-                    crate::random_seed(),
-                    self.ascii,
-                    self.game.players.len() - 1,
-                );
+                self.restart();
                 return;
             }
             KeyCode::Char('e') => {
@@ -402,6 +450,36 @@ mod tests {
         app.game.outcome = Some(crate::core::game::Outcome::Lost("test".into()));
         key(&mut app, 'q');
         assert!(app.should_quit);
+    }
+
+    #[test]
+    fn autosave_writes_and_new_game_keeps_settings() {
+        let dir = std::env::temp_dir().join(format!("4xtty-app-{}", std::process::id()));
+        let path = dir.join("save.json");
+        let mut app = App::new(42, false, 2);
+        app.save_path = Some(path.clone());
+        app.no_color = true;
+        key(&mut app, 'f');
+        app.autosave();
+        let save::Loaded::Game(g) = save::load(&path) else {
+            panic!("no save written");
+        };
+        assert!(g.cities.iter().any(|c| c.owner == HUMAN));
+        key(&mut app, 'N');
+        assert_eq!(app.save_path.as_deref(), Some(path.as_path()));
+        assert!(app.no_color);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn resume_shows_welcome_once() {
+        let game = App::new(42, false, 2).game;
+        let mut app = App::resume(game, false);
+        assert!(app.welcome);
+        let before = app.game.units.clone();
+        key(&mut app, 'l');
+        assert!(!app.welcome);
+        assert_eq!(app.game.units, before, "the key only closed the summary");
     }
 
     #[test]

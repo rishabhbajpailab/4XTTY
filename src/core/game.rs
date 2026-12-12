@@ -3,6 +3,8 @@
 //! Every change goes through [`Game::apply_as`] with a [`Command`], whether
 //! it comes from the keyboard or from an AI player.
 
+use serde::{Deserialize, Serialize};
+
 use super::ai;
 use super::building::{ALL_BUILDINGS, Building};
 use super::city::{Build, CITY_NAMES, City};
@@ -33,7 +35,7 @@ const LOG_LIMIT: usize = 100;
 
 const RIVAL_NAMES: [&str; MAX_RIVALS] = ["the Varn", "the Ossari", "the Kel"];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     /// Move (or attack) one step in a direction (dx, dy each -1..=1).
     Step {
@@ -75,15 +77,15 @@ pub enum Command {
     EndTurn,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
     Won(String),
     Lost(String),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Player {
-    pub name: &'static str,
+    pub name: String,
     pub gold: i32,
     pub science: u32,
     /// Number of techs researched, in track order.
@@ -96,9 +98,9 @@ pub struct Player {
 }
 
 impl Player {
-    fn new(name: &'static str) -> Self {
+    fn new(name: &str) -> Self {
         Self {
-            name,
+            name: name.to_string(),
             gold: 10,
             science: 0,
             techs: 0,
@@ -119,7 +121,7 @@ impl Player {
 }
 
 /// One row of the score table.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Score {
     pub owner: u8,
     pub cities: usize,
@@ -128,7 +130,7 @@ pub struct Score {
     pub total: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Game {
     pub map: Map,
     pub players: Vec<Player>,
@@ -429,7 +431,7 @@ impl Game {
             let p = &mut self.players[owner as usize];
             if !p.met {
                 p.met = true;
-                let name = p.name;
+                let name = p.name.clone();
                 self.note(format!("You meet {name}"));
             }
         }
@@ -641,7 +643,7 @@ impl Game {
         if new_owner == HUMAN {
             self.note(format!("You captured {name}!"));
         } else if old_owner == HUMAN {
-            let who = self.players[new_owner as usize].name;
+            let who = self.players[new_owner as usize].name.clone();
             self.note(format!("{who} captured your city {name}!"));
         }
     }
@@ -937,7 +939,7 @@ impl Game {
             if self.is_dead(owner) {
                 self.players[owner as usize].eliminated = true;
                 self.units.retain(|u| u.owner != owner);
-                let name = self.players[owner as usize].name;
+                let name = self.players[owner as usize].name.clone();
                 self.note(format!("{name} have been destroyed"));
             }
         }

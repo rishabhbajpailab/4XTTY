@@ -1,8 +1,9 @@
 //! Unit types and unit instances.
 
 use super::map::Pos;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnitKind {
     Settler,
     Worker,
@@ -95,7 +96,7 @@ impl UnitKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unit {
     pub id: u32,
     pub owner: u8,

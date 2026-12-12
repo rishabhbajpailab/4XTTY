@@ -3,9 +3,10 @@
 use super::building::Building;
 use super::map::{Map, Pos, Yields};
 use super::unit::UnitKind;
+use serde::{Deserialize, Serialize};
 
 /// Something a city can produce.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Build {
     Unit(UnitKind),
     Building(Building),
@@ -46,7 +47,7 @@ pub const CITY_NAMES: [&str; 16] = [
     "Pinecrest",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct City {
     pub id: u32,
     pub owner: u8,

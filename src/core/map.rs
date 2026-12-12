@@ -1,8 +1,9 @@
 //! The world map: a flat grid of tiles.
 
 use ratatui::style::Color;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Terrain {
     Grassland,
     Hills,
@@ -11,7 +12,7 @@ pub enum Terrain {
 }
 
 /// Food, production and gold produced by a worked tile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Yields {
     pub food: u8,
     pub prod: u8,
@@ -68,7 +69,7 @@ impl Terrain {
 }
 
 /// A bonus resource adds +1 to one yield.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Resource {
     Wheat,
     Iron,
@@ -85,7 +86,7 @@ impl Resource {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tile {
     pub terrain: Terrain,
     pub resource: Option<Resource>,
@@ -119,7 +120,9 @@ impl Tile {
 }
 
 /// A tile coordinate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord, Serialize, Deserialize,
+)]
 pub struct Pos {
     pub x: u16,
     pub y: u16,
@@ -143,7 +146,7 @@ impl Pos {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Map {
     pub width: u16,
     pub height: u16,
