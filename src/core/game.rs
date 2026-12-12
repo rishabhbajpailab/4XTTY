@@ -1,8 +1,9 @@
 //! Game state and the rules that change it.
 //!
-//! Every change goes through [`Game::apply`] with a [`Command`], whether it
-//! comes from the keyboard or (later) from an AI player.
+//! Every change goes through [`Game::apply_as`] with a [`Command`], whether
+//! it comes from the keyboard or from an AI player.
 
+use super::ai;
 use super::building::{ALL_BUILDINGS, Building};
 use super::city::{Build, CITY_NAMES, City};
 use super::map::{Map, Pos, Terrain};
@@ -12,7 +13,6 @@ use super::tech::{self, TECHS, Unlock};
 use super::unit::{ALL_UNITS, MAX_HP, Unit, UnitKind};
 
 pub const HUMAN: u8 = 0;
-pub const RIVAL: u8 = 1;
 /// How far units and cities can see.
 pub const VISION: u16 = 2;
 /// Cities must be at least this far apart.
@@ -25,8 +25,13 @@ pub const FREE_UNITS_BASE: usize = 3;
 pub const FREE_UNITS_PER_CITY: usize = 2;
 /// Gold per point of missing production when rush-buying.
 pub const BUY_GOLD_PER_PROD: u32 = 2;
+/// The game ends after this turn and the highest score wins.
+pub const MAX_TURNS: u32 = 150;
+pub const MAX_RIVALS: usize = 3;
 /// Log lines kept in memory.
 const LOG_LIMIT: usize = 100;
+
+const RIVAL_NAMES: [&str; MAX_RIVALS] = ["the Varn", "the Ossari", "the Kel"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -59,11 +64,21 @@ pub enum Command {
     CycleProduction {
         city: u32,
     },
+    SetProduction {
+        city: u32,
+        build: Build,
+    },
     /// Finish the current build now for gold.
     Buy {
         city: u32,
     },
     EndTurn,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Won(String),
+    Lost(String),
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +90,9 @@ pub struct Player {
     pub techs: usize,
     /// Whether the human has seen this player yet.
     pub met: bool,
+    /// Where this player's first city stood (the conquest target).
+    pub capital: Option<Pos>,
+    pub eliminated: bool,
 }
 
 impl Player {
@@ -85,6 +103,8 @@ impl Player {
             science: 0,
             techs: 0,
             met: false,
+            capital: None,
+            eliminated: false,
         }
     }
 
@@ -98,6 +118,16 @@ impl Player {
     }
 }
 
+/// One row of the score table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Score {
+    pub owner: u8,
+    pub cities: usize,
+    pub population: u32,
+    pub techs: usize,
+    pub total: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct Game {
     pub map: Map,
@@ -106,6 +136,7 @@ pub struct Game {
     pub cities: Vec<City>,
     pub turn: u32,
     pub log: Vec<String>,
+    pub outcome: Option<Outcome>,
     explored: Vec<bool>,
     visible: Vec<bool>,
     next_id: u32,
@@ -113,42 +144,46 @@ pub struct Game {
 }
 
 impl Game {
-    pub fn new(map: Map) -> Self {
+    pub fn new(map: Map, rivals: usize) -> Self {
+        let rivals = rivals.clamp(1, MAX_RIVALS);
         let n = map.len();
         let rng = mix64(map.seed ^ 0x0063_6F6D_6261);
+        let mut players = vec![Player::new("You")];
+        players.extend(RIVAL_NAMES[..rivals].iter().map(|&n| Player::new(n)));
         let mut game = Self {
             map,
-            players: vec![Player::new("You"), Player::new("the Varn")],
+            players,
             units: Vec::new(),
             cities: Vec::new(),
             turn: 1,
             log: Vec::new(),
+            outcome: None,
             explored: vec![false; n],
             visible: vec![false; n],
             next_id: 1,
             rng,
         };
-        let start = game.start_spot(&[]);
-        for kind in [UnitKind::Settler, UnitKind::Warrior, UnitKind::Scout] {
-            game.spawn(HUMAN, kind, start);
+        let mut starts = Vec::new();
+        for owner in 0..game.players.len() as u8 {
+            let start = game.start_spot(&starts);
+            starts.push(start);
+            for kind in [UnitKind::Settler, UnitKind::Warrior, UnitKind::Scout] {
+                game.spawn(owner, kind, start);
+            }
         }
-        // A passive rival: one city with a defender, far from the player.
-        let rival = game.start_spot(&[start]);
-        game.add_city(RIVAL, rival);
-        game.spawn(RIVAL, UnitKind::Warrior, rival);
         game.refresh_vision();
         game.note("Settlers arrive. Press f to found a city.");
         game
     }
 
-    /// The best starting tile: lots of land and food nearby, near the middle,
-    /// and as far as possible from `avoid`.
+    /// The best starting tile: lots of land and food nearby, near the middle
+    /// for the first player, and as far as possible from `avoid` after that.
     fn start_spot(&self, avoid: &[Pos]) -> Pos {
         let map = &self.map;
         let centre = Pos::new(map.width / 2, map.height / 2);
         map.positions()
             .filter(|&p| map.at(p).is_some_and(|t| t.terrain == Terrain::Grassland))
-            .filter(|&p| self.city_at(p).is_none())
+            .filter(|&p| !avoid.contains(&p))
             .max_by_key(|&p| {
                 let nearby: i32 = map
                     .around(p, 2)
@@ -160,7 +195,7 @@ impl Game {
                     })
                     .sum();
                 let score = match avoid.iter().map(|a| a.dist(p)).min() {
-                    Some(d) => nearby + d as i32 * 6,
+                    Some(d) => nearby + d.min(25) as i32 * 6,
                     None => nearby * 4 - p.dist(centre) as i32,
                 };
                 (score, std::cmp::Reverse(p))
@@ -168,7 +203,7 @@ impl Game {
             .unwrap_or(centre)
     }
 
-    fn roll(&mut self) -> u64 {
+    pub(crate) fn roll(&mut self) -> u64 {
         self.rng = mix64(self.rng);
         self.rng
     }
@@ -190,6 +225,10 @@ impl Game {
         self.next_id += 1;
         self.cities
             .push(City::new(id, owner, name.clone(), pos, own == 0));
+        let p = &mut self.players[owner as usize];
+        if p.capital.is_none() {
+            p.capital = Some(pos);
+        }
         name
     }
 
@@ -200,8 +239,22 @@ impl Game {
         }
     }
 
+    /// "Your" or "the Varn's", for log lines.
+    fn whose(&self, owner: u8) -> String {
+        if owner == HUMAN {
+            "Your".into()
+        } else {
+            format!("{}'s", self.players[owner as usize].name)
+        }
+    }
+
     pub fn human(&self) -> &Player {
         &self.players[HUMAN as usize]
+    }
+
+    /// Players other than the human that are still in the game.
+    pub fn rivals(&self) -> impl Iterator<Item = u8> + '_ {
+        (1..self.players.len() as u8).filter(|&o| !self.players[o as usize].eliminated)
     }
 
     pub fn unit(&self, id: u32) -> Option<&Unit> {
@@ -317,6 +370,28 @@ impl Game {
         s
     }
 
+    /// Scores: 5 per city, 2 per citizen, 3 per tech, 2 per building.
+    pub fn scores(&self) -> Vec<Score> {
+        (0..self.players.len() as u8)
+            .map(|owner| {
+                let mine = || self.cities.iter().filter(move |c| c.owner == owner);
+                let cities = mine().count();
+                let population: u32 = mine().map(|c| c.size as u32).sum();
+                let buildings: usize = mine().map(|c| c.buildings.len()).sum();
+                let techs = self.players[owner as usize].techs;
+                let total =
+                    5 * cities as u32 + 2 * population + 3 * techs as u32 + 2 * buildings as u32;
+                Score {
+                    owner,
+                    cities,
+                    population,
+                    techs,
+                    total,
+                }
+            })
+            .collect()
+    }
+
     fn refresh_vision(&mut self) {
         self.visible.iter_mut().for_each(|v| *v = false);
         let eyes: Vec<Pos> = self
@@ -360,24 +435,32 @@ impl Game {
         }
     }
 
-    fn own_unit(&self, id: u32) -> Result<&Unit, String> {
+    fn own_unit(&self, owner: u8, id: u32) -> Result<&Unit, String> {
         match self.unit(id) {
-            Some(u) if u.owner == HUMAN => Ok(u),
+            Some(u) if u.owner == owner => Ok(u),
             _ => Err("No such unit".into()),
         }
     }
 
-    fn own_city_mut(&mut self, id: u32) -> Result<&mut City, String> {
+    fn own_city_mut(&mut self, owner: u8, id: u32) -> Result<&mut City, String> {
         self.cities
             .iter_mut()
-            .find(|c| c.id == id && c.owner == HUMAN)
+            .find(|c| c.id == id && c.owner == owner)
             .ok_or_else(|| "No such city".into())
     }
 
+    /// Apply a command for the human player.
     pub fn apply(&mut self, cmd: Command) -> Result<(), String> {
+        self.apply_as(HUMAN, cmd)
+    }
+
+    pub fn apply_as(&mut self, owner: u8, cmd: Command) -> Result<(), String> {
+        if self.outcome.is_some() {
+            return Err("The game is over".into());
+        }
         match cmd {
             Command::Step { unit, dx, dy } => {
-                let u = self.own_unit(unit)?;
+                let u = self.own_unit(owner, unit)?;
                 let to = u.pos.offset(dx, dy).ok_or("Edge of the world")?;
                 self.step(unit, to)?;
                 if let Some(u) = self.unit_mut(unit) {
@@ -385,18 +468,18 @@ impl Game {
                 }
                 Ok(())
             }
-            Command::Goto { unit, target } => self.goto(unit, target),
-            Command::FoundCity { unit } => self.found_city(unit),
-            Command::Improve { unit } => self.improve(unit),
+            Command::Goto { unit, target } => self.goto(owner, unit, target),
+            Command::FoundCity { unit } => self.found_city(owner, unit),
+            Command::Improve { unit } => self.improve(owner, unit),
             Command::Skip { unit } => {
-                self.own_unit(unit)?;
+                self.own_unit(owner, unit)?;
                 if let Some(u) = self.unit_mut(unit) {
                     u.skipped = true;
                 }
                 Ok(())
             }
             Command::Wake { unit } => {
-                self.own_unit(unit)?;
+                self.own_unit(owner, unit)?;
                 if let Some(u) = self.unit_mut(unit) {
                     u.skipped = false;
                     u.path.clear();
@@ -404,16 +487,26 @@ impl Game {
                 Ok(())
             }
             Command::CycleProduction { city } => {
-                let c = self.own_city_mut(city)?.clone();
+                let c = self.own_city_mut(owner, city)?.clone();
                 let options = self.build_options(&c);
                 let i = options.iter().position(|&b| b == c.producing);
                 let next = options[i.map_or(0, |i| (i + 1) % options.len())];
-                self.own_city_mut(city)?.producing = next;
+                self.own_city_mut(owner, city)?.producing = next;
                 Ok(())
             }
-            Command::Buy { city } => self.buy(city),
+            Command::SetProduction { city, build } => {
+                let c = self.own_city_mut(owner, city)?.clone();
+                if !self.build_options(&c).contains(&build) {
+                    return Err(format!("{} cannot build that", c.name));
+                }
+                self.own_city_mut(owner, city)?.producing = build;
+                Ok(())
+            }
+            Command::Buy { city } => self.buy(owner, city),
             Command::EndTurn => {
-                self.end_turn();
+                if owner == HUMAN {
+                    self.end_turn();
+                }
                 Ok(())
             }
         }
@@ -423,7 +516,7 @@ impl Game {
     /// terrain's move cost, but a unit with any moves left may always make
     /// one more step.
     fn step(&mut self, id: u32, to: Pos) -> Result<(), String> {
-        let u = self.own_unit(id)?.clone();
+        let u = self.unit(id).cloned().ok_or("No such unit")?;
         if u.moves_left == 0 {
             return Err(format!("{} has no moves left", u.kind.name()));
         }
@@ -436,12 +529,7 @@ impl Game {
             .move_cost()
             .ok_or("Land units cannot enter water")?;
 
-        let enemies: Vec<u32> = self
-            .units_at(to)
-            .filter(|e| e.owner != u.owner)
-            .map(|e| e.id)
-            .collect();
-        if !enemies.is_empty() {
+        if self.units_at(to).any(|e| e.owner != u.owner) {
             if !u.kind.is_military() {
                 return Err(format!("A {} cannot attack", u.kind.name()));
             }
@@ -464,11 +552,11 @@ impl Game {
             return Err("Only one military unit per tile outside cities".into());
         }
 
-        let u = self.unit_mut(id).expect("checked above");
-        u.pos = to;
-        u.moves_left = u.moves_left.saturating_sub(cost);
+        let moved = self.unit_mut(id).expect("checked above");
+        moved.pos = to;
+        moved.moves_left = moved.moves_left.saturating_sub(cost);
         if let Some(city) = enemy_city {
-            self.capture(city, HUMAN);
+            self.capture(city, u.owner);
         }
         self.refresh_vision();
         Ok(())
@@ -497,9 +585,6 @@ impl Game {
             (hit(att, def, r1).max(1), hit(def, att, r2))
         };
 
-        let def_name = defender.kind.name();
-        let att_name = attacker.kind.name();
-        let def_owner = self.players[defender.owner as usize].name;
         let dhp = defender.hp.saturating_sub(to_def);
         let ahp = attacker.hp.saturating_sub(to_att);
         if let Some(d) = self.unit_mut(defender.id) {
@@ -511,19 +596,27 @@ impl Game {
             a.moves_left = 0;
             a.fought = true;
         }
+        if attacker.owner == HUMAN || defender.owner == HUMAN {
+            let a = format!("{} {}", self.whose(attacker.owner), attacker.kind.name());
+            let d = format!(
+                "{} {}",
+                self.whose(defender.owner).to_lowercase(),
+                defender.kind.name()
+            );
+            if dhp == 0 {
+                self.note(format!("{a} destroyed {d}"));
+            } else {
+                self.note(format!("{a} hit {d} ({dhp} hp left)"));
+            }
+            if ahp == 0 {
+                self.note(format!("{a} died attacking"));
+            }
+        }
         if dhp == 0 {
             self.units.retain(|u| u.id != defender.id);
-            self.note(format!(
-                "Your {att_name} destroyed {def_owner}'s {def_name}"
-            ));
-        } else {
-            self.note(format!(
-                "Your {att_name} hit {def_owner}'s {def_name} ({dhp} hp left)"
-            ));
         }
         if ahp == 0 {
             self.units.retain(|u| u.id != id);
-            self.note(format!("Your {att_name} died in battle"));
         }
         self.refresh_vision();
         Ok(())
@@ -533,6 +626,7 @@ impl Game {
         let Some(city) = self.cities.iter_mut().find(|c| c.id == city_id) else {
             return;
         };
+        let old_owner = city.owner;
         city.owner = new_owner;
         city.size = city.size.saturating_sub(1).max(1);
         city.prod = 0;
@@ -541,14 +635,19 @@ impl Game {
         city.producing = Build::Unit(UnitKind::Warrior);
         city.buildings.retain(|&b| b != Building::Walls);
         let name = city.name.clone();
-        // Any non-military units left inside are lost.
+        // Any civilians left inside are lost.
         let pos = city.pos;
         self.units.retain(|u| u.pos != pos || u.owner == new_owner);
-        self.note(format!("You captured {name}!"));
+        if new_owner == HUMAN {
+            self.note(format!("You captured {name}!"));
+        } else if old_owner == HUMAN {
+            let who = self.players[new_owner as usize].name;
+            self.note(format!("{who} captured your city {name}!"));
+        }
     }
 
-    fn goto(&mut self, id: u32, target: Pos) -> Result<(), String> {
-        let from = self.own_unit(id)?.pos;
+    fn goto(&mut self, owner: u8, id: u32, target: Pos) -> Result<(), String> {
+        let from = self.own_unit(owner, id)?.pos;
         if !self.is_explored(target) {
             return Err("You have not explored there".into());
         }
@@ -593,31 +692,44 @@ impl Game {
         }
     }
 
-    fn found_city(&mut self, id: u32) -> Result<(), String> {
-        let u = self.own_unit(id)?;
-        if u.kind != UnitKind::Settler {
-            return Err("Only a Settler can found a city".into());
+    /// Why a Settler could not found a city at `pos`, if it can't.
+    pub fn found_error(&self, owner: u8, pos: Pos) -> Option<String> {
+        if self.map.at(pos).is_none_or(|t| t.terrain == Terrain::Water) {
+            return Some("Cities must be on land".into());
         }
-        let pos = u.pos;
         if let Some(c) = self
             .cities
             .iter()
             .find(|c| c.pos.dist(pos) < MIN_CITY_DISTANCE)
         {
-            return Err(format!("Too close to {}", c.name));
+            return Some(format!("Too close to {}", c.name));
         }
-        if self.owner_of(pos).is_some_and(|o| o != HUMAN) {
-            return Err("That land belongs to someone else".into());
+        if self.owner_of(pos).is_some_and(|o| o != owner) {
+            return Some("That land belongs to someone else".into());
         }
-        let name = self.add_city(HUMAN, pos);
+        None
+    }
+
+    fn found_city(&mut self, owner: u8, id: u32) -> Result<(), String> {
+        let u = self.own_unit(owner, id)?;
+        if u.kind != UnitKind::Settler {
+            return Err("Only a Settler can found a city".into());
+        }
+        let pos = u.pos;
+        if let Some(e) = self.found_error(owner, pos) {
+            return Err(e);
+        }
+        let name = self.add_city(owner, pos);
         self.units.retain(|u| u.id != id);
         self.refresh_vision();
-        self.note(format!("{name} is founded"));
+        if owner == HUMAN {
+            self.note(format!("{name} is founded"));
+        }
         Ok(())
     }
 
-    fn improve(&mut self, id: u32) -> Result<(), String> {
-        let u = self.own_unit(id)?;
+    fn improve(&mut self, owner: u8, id: u32) -> Result<(), String> {
+        let u = self.own_unit(owner, id)?;
         if u.kind != UnitKind::Worker {
             return Err("Only a Worker can improve land".into());
         }
@@ -638,7 +750,9 @@ impl Game {
         if let Some(u) = self.unit_mut(id) {
             u.moves_left = 0;
         }
-        self.note(format!("Worker built a {what}"));
+        if owner == HUMAN {
+            self.note(format!("Worker built a {what}"));
+        }
         Ok(())
     }
 
@@ -647,55 +761,36 @@ impl Game {
         city.producing.cost().saturating_sub(city.prod) * BUY_GOLD_PER_PROD
     }
 
-    fn buy(&mut self, id: u32) -> Result<(), String> {
-        let city = self.own_city_mut(id)?.clone();
+    fn buy(&mut self, owner: u8, id: u32) -> Result<(), String> {
+        let city = self.own_city_mut(owner, id)?.clone();
         let cost = self.buy_cost(&city) as i32;
         if cost == 0 {
             return Err("Already finished; it completes at end of turn".into());
         }
-        let gold = self.players[HUMAN as usize].gold;
+        let gold = self.players[owner as usize].gold;
         if gold < cost {
             return Err(format!("Need {cost} gold, you have {gold}"));
         }
-        self.players[HUMAN as usize].gold -= cost;
-        let c = self.own_city_mut(id)?;
+        self.players[owner as usize].gold -= cost;
+        let c = self.own_city_mut(owner, id)?;
         c.prod = c.producing.cost();
         let msg = format!(
             "Bought {} in {} for {cost} gold",
             c.producing.name(),
             c.name
         );
-        self.note(msg);
+        if owner == HUMAN {
+            self.note(msg);
+        }
         Ok(())
     }
 
-    /// The passive rival keeps a garrison of two, then builds buildings.
-    fn rival_production(&mut self) {
-        let rival = &self.players[RIVAL as usize];
-        let techs = rival.techs;
-        for i in 0..self.cities.len() {
-            let c = &self.cities[i];
-            if c.owner != RIVAL {
-                continue;
-            }
-            let garrison = self.units_at(c.pos).filter(|u| u.owner == RIVAL).count();
-            let next = if garrison < 2 {
-                Build::Unit(UnitKind::Warrior)
-            } else {
-                match ALL_BUILDINGS
-                    .into_iter()
-                    .find(|&b| tech::has(techs, Unlock::Building(b)) && !c.has(b))
-                {
-                    Some(b) => Build::Building(b),
-                    None => c.producing,
-                }
-            };
-            self.cities[i].producing = next;
-        }
-    }
-
     fn end_turn(&mut self) {
-        self.rival_production();
+        let rivals: Vec<u8> = self.rivals().collect();
+        for owner in rivals {
+            ai::take_turn(self, owner);
+        }
+
         let mut spawns = Vec::new();
         let mut notes = Vec::new();
         let mut built = Vec::new();
@@ -800,7 +895,7 @@ impl Game {
         for n in notes {
             self.note(n);
         }
-        // Units that stayed put heal, faster in a friendly city.
+        // Units that neither moved nor fought heal, faster in a friendly city.
         let cities: Vec<(Pos, u8)> = self.cities.iter().map(|c| (c.pos, c.owner)).collect();
         for u in &mut self.units {
             if u.moves_left == u.kind.moves() && !u.fought && u.hp < MAX_HP {
@@ -825,6 +920,59 @@ impl Game {
             self.advance(id);
         }
         self.refresh_vision();
+        self.check_end();
+    }
+
+    /// A player with no cities and no Settlers is out.
+    fn is_dead(&self, owner: u8) -> bool {
+        !self.cities.iter().any(|c| c.owner == owner)
+            && !self
+                .units
+                .iter()
+                .any(|u| u.owner == owner && u.kind == UnitKind::Settler)
+    }
+
+    fn check_end(&mut self) {
+        for owner in self.rivals().collect::<Vec<_>>() {
+            if self.is_dead(owner) {
+                self.players[owner as usize].eliminated = true;
+                self.units.retain(|u| u.owner != owner);
+                let name = self.players[owner as usize].name;
+                self.note(format!("{name} have been destroyed"));
+            }
+        }
+        if self.is_dead(HUMAN) {
+            self.outcome = Some(Outcome::Lost("You have no cities left.".into()));
+            return;
+        }
+        // Conquest: hold every rival's original capital (or they are gone).
+        let conquered = (1..self.players.len()).all(|o| {
+            let p = &self.players[o];
+            p.eliminated
+                || p.capital
+                    .is_some_and(|c| self.city_at(c).is_some_and(|c| c.owner == HUMAN))
+        });
+        if conquered {
+            self.outcome = Some(Outcome::Won(
+                "Conquest: every rival capital is yours.".into(),
+            ));
+            return;
+        }
+        if self.turn > MAX_TURNS {
+            let scores = self.scores();
+            let mine = scores[HUMAN as usize].total;
+            let best = scores
+                .iter()
+                .filter(|s| s.owner != HUMAN && !self.players[s.owner as usize].eliminated)
+                .map(|s| s.total)
+                .max()
+                .unwrap_or(0);
+            self.outcome = Some(if mine > best {
+                Outcome::Won(format!("Score victory: {mine} to {best}."))
+            } else {
+                Outcome::Lost(format!("Out of time: {mine} to {best}."))
+            });
+        }
     }
 }
 
@@ -833,8 +981,20 @@ mod tests {
     use super::*;
     use crate::mapgen;
 
+    const RIVAL: u8 = 1;
+
+    /// One rival who has already founded its capital.
     fn game() -> Game {
-        Game::new(mapgen::generate(42, 60, 30))
+        let mut g = Game::new(mapgen::generate(42, 60, 30), 1);
+        let settler = g
+            .units
+            .iter()
+            .find(|u| u.owner == RIVAL && u.kind == UnitKind::Settler)
+            .unwrap()
+            .id;
+        g.apply_as(RIVAL, Command::FoundCity { unit: settler })
+            .unwrap();
+        g
     }
 
     fn first(g: &Game, kind: UnitKind) -> u32 {

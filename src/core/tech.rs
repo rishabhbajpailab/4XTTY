@@ -63,7 +63,7 @@ pub const TECHS: [Tech; 10] = [
 
 /// Science needed for tech number `i` (0-based).
 pub fn cost(i: usize) -> u32 {
-    20 + 15 * i as u32
+    20 + 25 * i as u32
 }
 
 impl Unlock {

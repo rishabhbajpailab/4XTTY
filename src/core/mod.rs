@@ -1,5 +1,6 @@
 //! Game core: pure logic with no terminal code.
 
+pub mod ai;
 pub mod building;
 pub mod city;
 pub mod game;

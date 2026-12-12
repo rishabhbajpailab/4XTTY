@@ -11,11 +11,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const USAGE: &str = "\
 4xtty: a small 4X strategy game for your terminal
 
-Usage: 4xtty [--seed N] [--ascii]
+Usage: 4xtty [--seed N] [--rivals N] [--ascii]
 
 Options:
-  --seed N   generate the world from seed N (same seed, same world)
-  --ascii    use plain ASCII glyphs only
+  --seed N     generate the world from seed N (same seed, same world)
+  --rivals N   number of AI rivals, 1 to 3 (default 2)
+  --ascii      use plain ASCII glyphs only
   -h, --help show this help";
 
 pub fn random_seed() -> u64 {
@@ -28,12 +29,14 @@ pub fn random_seed() -> u64 {
 
 struct Args {
     seed: u64,
+    rivals: usize,
     ascii: bool,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut parsed = Args {
         seed: random_seed(),
+        rivals: 2,
         ascii: false,
     };
     while let Some(arg) = args.next() {
@@ -41,6 +44,13 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--seed" => {
                 let v = args.next().ok_or("--seed needs a number")?;
                 parsed.seed = v.parse().map_err(|_| format!("bad seed: {v}"))?;
+            }
+            "--rivals" => {
+                let v = args.next().ok_or("--rivals needs a number")?;
+                parsed.rivals = match v.parse() {
+                    Ok(n @ 1..=3) => n,
+                    _ => return Err(format!("--rivals must be 1, 2 or 3, not {v}")),
+                };
             }
             "--ascii" => parsed.ascii = true,
             "-h" | "--help" => return Err(USAGE.to_string()),
@@ -61,7 +71,7 @@ fn main() -> io::Result<()> {
     // `ratatui::init` enters the alternate screen, enables raw mode and
     // installs a panic hook that restores the terminal before printing.
     let mut terminal = ratatui::init();
-    let result = app::App::new(args.seed, args.ascii).run(&mut terminal);
+    let result = app::App::new(args.seed, args.ascii, args.rivals).run(&mut terminal);
     ratatui::restore();
     result
 }
@@ -76,8 +86,9 @@ mod tests {
 
     #[test]
     fn parses_seed_and_ascii() {
-        let a = parse(&["--seed", "42", "--ascii"]).unwrap();
+        let a = parse(&["--seed", "42", "--ascii", "--rivals", "3"]).unwrap();
         assert_eq!(a.seed, 42);
+        assert_eq!(a.rivals, 3);
         assert!(a.ascii);
     }
 
@@ -86,5 +97,6 @@ mod tests {
         assert!(parse(&["--seed"]).is_err());
         assert!(parse(&["--seed", "x"]).is_err());
         assert!(parse(&["--nope"]).is_err());
+        assert!(parse(&["--rivals", "4"]).is_err());
     }
 }

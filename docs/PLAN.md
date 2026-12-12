@@ -90,11 +90,17 @@ Content: 7 units (Settler, Worker, Scout, Warrior, Archer; Swordsman and Horsema
 
 ### Rules as built (Phase 3)
 
-- Tech track: Agriculture (Worker), Pottery (Granary), Mining (Workshop), Bronze Working (Swordsman), Currency (Market), Masonry (Walls), Horseback Riding (Horseman), Writing (Library), Construction (+25% city defence), Philosophy (+2 science per city). Tech n costs 20 + 15n science; cities make 1 science per citizen.
+- Tech track: Agriculture (Worker), Pottery (Granary), Mining (Workshop), Bronze Working (Swordsman), Currency (Market), Masonry (Walls), Horseback Riding (Horseman), Writing (Library), Construction (+25% city defence), Philosophy (+2 science per city). Tech n costs 20 + 25n science; cities make 1 science per citizen.
 - Gold: the city tile always yields at least 1 gold and 1 production. 3 units plus 2 per city are free; each extra costs 1 gold a turn. At 0 gold a unit outside a city disbands. Rush-buy costs 2 gold per missing production.
 - Workers improve their tile once: farm (+1 food) on grassland, mine (+1 production) on hills or forest.
 - Combat: the defender also hits back (3 x defender / attacker strength ±1). Units that neither moved nor fought heal 1 HP a turn, 3 in a friendly city. Walls +100%, city +50%, hills/forest +50%.
 - Territory: tiles within 2 of a city. Settlers cannot found cities in foreign territory.
+
+### Rules as built (Phase 4)
+
+- Rivals (1 to 3, default 2) start like you, far apart, and are at war with everyone, including each other. They see the whole map.
+- AI priorities: each city keeps one defender; expand to 5 cities; one Worker per city; an army of 2 per city; then buildings. Units attack neighbours when odds are at least 0.8:1, rest below 6 HP, and march on the nearest foreign city from turn 40 or once the army is large.
+- Score: 5 per city, 2 per citizen, 3 per tech, 2 per building. Win by holding every rival's original capital (or eliminating them), or with the top score after turn 150. A player with no cities and no Settlers is eliminated.
 
 ## Phases
 
